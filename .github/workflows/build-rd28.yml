@@ -168,12 +168,16 @@ jobs:
         run: |
           make target/linux/prepare -j"$(nproc)" > "$GITHUB_WORKSPACE/logs/linux-prepare.log" 2>&1 || \
             { make target/linux/prepare -j1 V=s 2>&1 | tee -a "$GITHUB_WORKSPACE/logs/linux-prepare.log"; }
-          DTS=$(find build_dir/target-*/linux-*/linux-*/arch/arm64/boot/dts -name ipq5018-rd28.dts | head -n1)
-          [ -n "$DTS" ] || { echo "::error::ipq5018-rd28.dts was not copied into the kernel tree"; exit 1; }
-          LINUX=${DTS%%/arch/arm64/*}
+          # qualcommax builds DTBs straight from target/linux/qualcommax/dts
+          # (DEVICE_DTS_DIR := ../dts); the SoC dtsi comes from the patched kernel.
+          DTS=target/linux/qualcommax/dts/ipq5018-rd28.dts
+          [ -f "$DTS" ] || { echo "::error::$DTS missing"; exit 1; }
+          LINUX=$(ls -d build_dir/target-*/linux-*/linux-*/ | head -n1 || true)
+          LINUX=${LINUX%/}
+          [ -f "$LINUX/arch/arm64/boot/dts/qcom/ipq5018.dtsi" ] || { echo "::error::kernel tree not prepared ($LINUX)"; exit 1; }
           echo "Kernel tree: $LINUX"
           cpp -nostdinc -undef -D__DTS__ -x assembler-with-cpp \
-              -I "$(dirname "$DTS")" -I "$LINUX/arch/arm64/boot/dts/qcom" -I "$LINUX/arch/arm64/boot/dts" -I "$LINUX/include" \
+              -I target/linux/qualcommax/dts -I "$LINUX/arch/arm64/boot/dts/qcom" -I "$LINUX/arch/arm64/boot/dts" -I "$LINUX/include" \
               "$DTS" -o /tmp/rd28.pre.dts
           dtc -I dts -O dtb -W no-unit_address_vs_reg -o /tmp/rd28.dtb /tmp/rd28.pre.dts \
               2>&1 | tee "$GITHUB_WORKSPACE/logs/dtc.log"
