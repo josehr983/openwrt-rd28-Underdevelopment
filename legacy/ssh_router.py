@@ -118,7 +118,7 @@ COMMANDS = [
     'dd if=/dev/mtdblock15 bs=1 count=512 2>/dev/null | strings | head -30',  # bdata: MACs/serial
 ]
 
-for pwd in ['root', 'Nikita2201', '', 'admin']:
+for pwd in [__import__('os').environ.get('RD28_ROOT_PASSWORD', '')]:
     try:
         run('192.168.31.1', 'root', pwd, COMMANDS, output_file='router_info.txt')
         print(f'\n[+] Done! Password was: "{pwd}"')

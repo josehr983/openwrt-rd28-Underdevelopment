@@ -1,0 +1,28 @@
+#!/bin/sh
+# Xiaomi RD28: set the Bolivian regulatory domain (BO) on every radio once
+# its wireless config exists. Channels 149-165 in 5 GHz are allowed in BO by
+# wireless-regdb; the radios' own calibration may still restrict them.
+
+[ "$ACTION" = "add" ] || exit 0
+[ -e /etc/rd28-country-bo ] || exit 0
+
+(
+	i=0
+	while [ $i -lt 30 ]; do
+		uci -q show wireless | grep -q "=wifi-device" && break
+		sleep 2
+		i=$((i + 1))
+	done
+
+	changed=0
+	for dev in $(uci -q show wireless | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
+		[ "$(uci -q get wireless."$dev".country)" = "BO" ] && continue
+		uci set wireless."$dev".country='BO'
+		if [ "$(uci -q get wireless."$dev".band)" = "5g" ]; then
+			uci set wireless."$dev".channel='149'
+			uci set wireless."$dev".htmode='HE80'
+		fi
+		changed=1
+	done
+	[ "$changed" = 1 ] && uci commit wireless
+) </dev/null >/dev/null 2>&1 &

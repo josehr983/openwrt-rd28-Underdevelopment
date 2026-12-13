@@ -1,0 +1,279 @@
+name: Build OpenWrt - Xiaomi RD28
+
+on:
+  workflow_dispatch:
+    inputs:
+      openwrt_ref:
+        description: "OpenWrt commit SHA to build (pinned for reproducibility)"
+        required: true
+        default: "c3911edfb70a827f6bd136573628031ef2217b5d"
+      publish_release:
+        description: "Publish images as a GitHub pre-release when the build succeeds"
+        type: boolean
+        default: true
+  push:
+    branches: [ "claude/rd28-mainline" ]
+    paths:
+      - ".github/workflows/build-rd28.yml"
+      - "target/**"
+      - "scripts/**"
+      - "config/**"
+      - "files/**"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rd28-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  OPENWRT_REF: ${{ github.event.inputs.openwrt_ref || 'c3911edfb70a827f6bd136573628031ef2217b5d' }}
+  TARGET_DIR: bin/targets/qualcommax/ipq50xx
+  DEVICE: xiaomi_rd28
+
+defaults:
+  run:
+    # GitHub runs "bash -e" by default; with an explicit shell it is
+    # "bash --noprofile --norc -eo pipefail", so `make | tee` cannot hide errors.
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+
+    steps:
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/boost /usr/local/.ghcup /usr/share/swift || true
+          sudo docker image prune --all --force >/dev/null 2>&1 || true
+          df -h /
+
+      - name: Checkout RD28 sources
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
+            gettext git libncurses-dev libssl-dev python3-setuptools python3-dev \
+            rsync swig unzip zlib1g-dev file wget device-tree-compiler ccache \
+            libelf-dev zstd xz-utils
+          mkdir -p "$GITHUB_WORKSPACE/logs"
+
+      - name: Fetch pinned OpenWrt
+        run: |
+          git init -q openwrt
+          cd openwrt
+          git remote add origin https://github.com/openwrt/openwrt.git
+          git fetch -q --depth=1 origin "$OPENWRT_REF"
+          git checkout -q FETCH_HEAD
+          OW_DATE=$(git log -1 --format=%cI)
+          echo "OW_DATE=$OW_DATE" >> "$GITHUB_ENV"
+          echo "OpenWrt $(git rev-parse HEAD) ($OW_DATE)" | tee "$GITHUB_WORKSPACE/logs/revisions.txt"
+
+      - name: Feeds (packages + luci only, pinned to the OpenWrt commit date)
+        working-directory: openwrt
+        run: |
+          # Only the two feeds actually needed. Installing *all* packages
+          # (feeds install -a) is what dragged in the Qt5/Qt6 recursive
+          # dependency errors of the first build.
+          cat > feeds.conf <<'EOF'
+          src-git-full packages https://github.com/openwrt/packages.git;master
+          src-git-full luci https://github.com/openwrt/luci.git;master
+          EOF
+          ./scripts/feeds update -a 2>&1 | tee "$GITHUB_WORKSPACE/logs/feeds.log"
+          for f in packages luci; do
+            rev=$(git -C "feeds/$f" rev-list -1 --before="$OW_DATE" HEAD)
+            git -C "feeds/$f" checkout -q "$rev"
+            echo "feed $f $rev" | tee -a "$GITHUB_WORKSPACE/logs/revisions.txt"
+          done
+          ./scripts/feeds update -i
+          ./scripts/feeds install -p luci luci luci-i18n-base-es luci-i18n-firewall-es luci-proto-wireguard \
+            2>&1 | tee -a "$GITHUB_WORKSPACE/logs/feeds.log"
+          ./scripts/feeds install -p packages nano 2>&1 | tee -a "$GITHUB_WORKSPACE/logs/feeds.log"
+          if grep -qiE "recursive dependency|circular" "$GITHUB_WORKSPACE/logs/feeds.log"; then
+            echo "::error::Recursive dependency reported by feeds"; exit 1
+          fi
+
+      - name: Integrate RD28 into OpenWrt
+        run: |
+          python3 scripts/apply-rd28.py openwrt "$GITHUB_WORKSPACE"
+          rsync -a files/ openwrt/files/
+          chmod +x openwrt/files/etc/uci-defaults/* openwrt/files/etc/hotplug.d/ieee80211/*
+          git -C openwrt diff --stat
+          git -C openwrt diff > logs/openwrt-rd28.diff
+          git -C openwrt status --short > logs/openwrt-status.txt
+
+      - name: Configure and verify RD28 profile
+        working-directory: openwrt
+        run: |
+          cp "$GITHUB_WORKSPACE/config/rd28.diffconfig" .config
+          make defconfig 2>&1 | tee "$GITHUB_WORKSPACE/logs/defconfig.log"
+          if grep -qiE "recursive dependency" "$GITHUB_WORKSPACE/logs/defconfig.log"; then
+            echo "::error::Kconfig recursive dependency"; exit 1
+          fi
+          for sym in CONFIG_TARGET_qualcommax_ipq50xx_DEVICE_xiaomi_rd28 CONFIG_TARGET_ROOTFS_INITRAMFS \
+                     CONFIG_PACKAGE_luci CONFIG_PACKAGE_kmod-ath11k-ahb CONFIG_PACKAGE_ath11k-firmware-ipq5018-qcn6122 \
+                     CONFIG_PACKAGE_kmod-wireguard CONFIG_PACKAGE_luci-proto-wireguard CONFIG_PACKAGE_luci-i18n-base-es; do
+            grep -qx "${sym}=y" .config || { echo "::error::$sym is not selected after defconfig"; exit 1; }
+          done
+          ./scripts/diffconfig.sh > "$GITHUB_WORKSPACE/logs/final.diffconfig"
+          cp .config "$GITHUB_WORKSPACE/logs/final.config"
+          echo "CONFIG_HASH=$(sha256sum .config | cut -c1-16)" >> "$GITHUB_ENV"
+
+      - name: Restore download cache
+        uses: actions/cache@v4
+        with:
+          path: openwrt/dl
+          key: dl-${{ env.OPENWRT_REF }}-${{ env.CONFIG_HASH }}
+          restore-keys: |
+            dl-${{ env.OPENWRT_REF }}-
+            dl-
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/.ccache
+          key: ccache-${{ env.OPENWRT_REF }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ env.OPENWRT_REF }}-
+            ccache-
+
+      - name: Download sources
+        working-directory: openwrt
+        run: |
+          make download -j8 > "$GITHUB_WORKSPACE/logs/download.log" 2>&1 || \
+            make download -j1 V=s 2>&1 | tee -a "$GITHUB_WORKSPACE/logs/download.log"
+          find dl -size -1024c -type f -print -delete
+
+      - name: Build host tools
+        working-directory: openwrt
+        run: |
+          make tools/install -j"$(nproc)" > "$GITHUB_WORKSPACE/logs/tools.log" 2>&1 || \
+            { make tools/install -j1 V=s 2>&1 | tee -a "$GITHUB_WORKSPACE/logs/tools.log"; }
+
+      - name: Build toolchain
+        working-directory: openwrt
+        run: |
+          make toolchain/install -j"$(nproc)" > "$GITHUB_WORKSPACE/logs/toolchain.log" 2>&1 || \
+            { make toolchain/install -j1 V=s 2>&1 | tee -a "$GITHUB_WORKSPACE/logs/toolchain.log"; }
+
+      - name: Pre-check RD28 device tree (before the long build)
+        working-directory: openwrt
+        run: |
+          make target/linux/prepare -j"$(nproc)" > "$GITHUB_WORKSPACE/logs/linux-prepare.log" 2>&1 || \
+            { make target/linux/prepare -j1 V=s 2>&1 | tee -a "$GITHUB_WORKSPACE/logs/linux-prepare.log"; }
+          DTS=$(find build_dir/target-*/linux-*/linux-*/arch/arm64/boot/dts -name ipq5018-rd28.dts | head -n1)
+          [ -n "$DTS" ] || { echo "::error::ipq5018-rd28.dts was not copied into the kernel tree"; exit 1; }
+          LINUX=${DTS%%/arch/arm64/*}
+          echo "Kernel tree: $LINUX"
+          cpp -nostdinc -undef -D__DTS__ -x assembler-with-cpp \
+              -I "$(dirname "$DTS")" -I "$LINUX/arch/arm64/boot/dts/qcom" -I "$LINUX/arch/arm64/boot/dts" -I "$LINUX/include" \
+              "$DTS" -o /tmp/rd28.pre.dts
+          dtc -I dts -O dtb -W no-unit_address_vs_reg -o /tmp/rd28.dtb /tmp/rd28.pre.dts \
+              2>&1 | tee "$GITHUB_WORKSPACE/logs/dtc.log"
+          ls -l /tmp/rd28.dtb
+          dtc -I dtb -O dts /tmp/rd28.dtb -o "$GITHUB_WORKSPACE/logs/ipq5018-rd28.decompiled.dts" 2>/dev/null
+          echo "DTS pre-check OK"
+
+      - name: Build firmware (verbose log)
+        working-directory: openwrt
+        run: |
+          ( while sleep 300; do echo "[heartbeat] $(date -u +%H:%M) $(tail -n1 "$GITHUB_WORKSPACE/logs/build.log" 2>/dev/null | cut -c1-160)"; done ) &
+          HB=$!
+          rc=0
+          make -j"$(nproc)" V=s > "$GITHUB_WORKSPACE/logs/build.log" 2>&1 || rc=$?
+          if [ $rc -ne 0 ]; then
+            echo "::warning::parallel build failed (rc=$rc); re-running single-threaded to isolate the error"
+            rc=0
+            make -j1 V=s > "$GITHUB_WORKSPACE/logs/build-j1.log" 2>&1 || rc=$?
+            tail -n 120 "$GITHUB_WORKSPACE/logs/build-j1.log"
+          fi
+          kill $HB || true
+          grep -nE "ERROR: |failed to build" "$GITHUB_WORKSPACE/logs/build.log" | tail -n 40 || true
+          exit $rc
+
+      - name: Verify RD28 images exist
+        working-directory: openwrt
+        run: |
+          ls -la "$TARGET_DIR"
+          need="initramfs-uImage.itb initramfs-factory.ubi squashfs-factory.ubi squashfs-sysupgrade.bin"
+          missing=0
+          for kind in $need; do
+            f=$(ls "$TARGET_DIR"/*-"$DEVICE"-"$kind" 2>/dev/null | head -n1 || true)
+            if [ -z "$f" ] || [ ! -s "$f" ]; then
+              echo "::error::missing image: *-$DEVICE-$kind"; missing=1
+            else
+              echo "OK $(stat -c %s "$f") $f"
+            fi
+          done
+          [ $missing -eq 0 ]
+          # Sanity: factory images must be UBI, sysupgrade must carry metadata
+          for f in "$TARGET_DIR"/*-"$DEVICE"-*factory.ubi; do
+            [ "$(head -c4 "$f")" = "UBI#" ] || { echo "::error::$f is not a UBI image"; exit 1; }
+          done
+          tar -tf "$TARGET_DIR"/*-"$DEVICE"-squashfs-sysupgrade.bin | tee "$GITHUB_WORKSPACE/logs/sysupgrade-contents.txt"
+
+      - name: Collect images, checksums and build info
+        if: always()
+        run: |
+          mkdir -p out
+          cp openwrt/"$TARGET_DIR"/*"$DEVICE"* out/ 2>/dev/null || true
+          cp openwrt/"$TARGET_DIR"/*.manifest out/ 2>/dev/null || true
+          cp openwrt/"$TARGET_DIR"/config.buildinfo openwrt/"$TARGET_DIR"/feeds.buildinfo \
+             openwrt/"$TARGET_DIR"/version.buildinfo out/ 2>/dev/null || true
+          cp logs/revisions.txt out/ 2>/dev/null || true
+          ( cd out && ls *"$DEVICE"* >/dev/null 2>&1 && sha256sum *"$DEVICE"* > sha256sums.txt && cat sha256sums.txt ) || true
+          for f in logs/*.log; do [ -f "$f" ] && xz -T0 -k -6 "$f"; done
+          du -sh out logs || true
+
+      - name: Upload images
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rd28-images-${{ github.run_number }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rd28-logs-${{ github.run_number }}
+          path: |
+            logs/*.xz
+            logs/*.txt
+            logs/*.diff
+            logs/*.config
+            logs/*.diffconfig
+            logs/*.dts
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Publish pre-release
+        if: success() && (github.event_name == 'push' || github.event.inputs.publish_release == 'true')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="rd28-$(date -u +%Y%m%d)-r${{ github.run_number }}"
+          OWSHORT=$(git -C openwrt rev-parse --short=12 HEAD)
+          {
+            echo "Xiaomi RD28 (AX3000 NE) - OpenWrt main @ ${OWSHORT} - UNTESTED ON HARDWARE"
+            echo
+            echo "Read HANDOFF_QWEN.md before flashing anything. Test the initramfs image first."
+            echo
+            echo '```'
+            cat out/revisions.txt
+            echo
+            cat out/sha256sums.txt
+            echo '```'
+          } > notes.md
+          gh release create "$TAG" --prerelease --target "$GITHUB_SHA" \
+            --title "RD28 OpenWrt ${TAG} (sin probar en hardware)" --notes-file notes.md \
+            out/*"$DEVICE"* out/sha256sums.txt out/config.buildinfo out/revisions.txt logs/build.log.xz

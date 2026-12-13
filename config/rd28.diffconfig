@@ -1,0 +1,29 @@
+CONFIG_TARGET_qualcommax=y
+CONFIG_TARGET_qualcommax_ipq50xx=y
+CONFIG_TARGET_qualcommax_ipq50xx_DEVICE_xiaomi_rd28=y
+CONFIG_TARGET_ROOTFS_INITRAMFS=y
+CONFIG_TARGET_INITRAMFS_COMPRESSION_XZ=y
+CONFIG_TARGET_ROOTFS_SQUASHFS=y
+# Wi-Fi
+CONFIG_PACKAGE_kmod-ath11k=y
+CONFIG_PACKAGE_kmod-ath11k-ahb=y
+CONFIG_PACKAGE_ath11k-firmware-ipq5018-qcn6122=y
+CONFIG_PACKAGE_wpad-basic-mbedtls=y
+# Web UI (Spanish)
+CONFIG_PACKAGE_luci=y
+CONFIG_PACKAGE_luci-i18n-base-es=y
+CONFIG_PACKAGE_luci-i18n-firewall-es=y
+# WireGuard
+CONFIG_PACKAGE_kmod-wireguard=y
+CONFIG_PACKAGE_wireguard-tools=y
+CONFIG_PACKAGE_luci-proto-wireguard=y
+# PPPoE (default ISP access in Bolivia is often PPPoE)
+CONFIG_PACKAGE_ppp=y
+CONFIG_PACKAGE_ppp-mod-pppoe=y
+# Diagnostics / recovery helpers
+CONFIG_PACKAGE_uboot-envtools=y
+CONFIG_PACKAGE_nano=y
+# Build helpers
+CONFIG_DEVEL=y
+CONFIG_CCACHE=y
+CONFIG_CCACHE_DIR="/home/runner/.ccache"

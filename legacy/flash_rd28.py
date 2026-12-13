@@ -46,7 +46,8 @@ class LT(paramiko.Transport):
                       'diffie-hellman-group14-sha1', 'ecdh-sha2-nistp256',
                       'curve25519-sha256', 'curve25519-sha256@libssh.org']
 
-HOST, USER, PASS = '192.168.31.1', 'root', 'Nikita2201'
+import os as _os
+HOST, USER, PASS = '192.168.31.1', 'root', _os.environ.get('RD28_ROOT_PASSWORD', '')
 ROUTER_TMP = '/tmp/openwrt.ubi'
 TARGET_MTD = '/dev/mtd18'  # Slot A (rootfs)
 
