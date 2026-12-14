@@ -61,10 +61,10 @@ ssh root@192.168.50.1 'rd28-wifi-load' > A-wifi.txt
 
 Esperado: lo mismo que r7 `lowmem` (dos `phy`). Si falla, para aquí y entrega `A-*.txt`.
 
-**Mapa de bocas (confírmalo):**
-1. Con el PC en la boca de **arriba**, `ssh root@192.168.50.1 'for i in lan1 lan2 lan3 lan4; do echo $i $(cat /sys/class/net/$i/carrier) $(cat /sys/class/net/$i/speed); done'` debe dar enlace en `lan1`.
-2. Cambia el cable a cada boca y anota qué `lanN` enlaza.
-3. Si no coincide con arriba = `lan1` … abajo = `lan4`, avisa antes del paso B.
+**Mapa de bocas.** La boca 1 está confirmada: numeración de la carcasa, junto a RESET, = `lan1`. Comprueba las otras tres:
+1. Mueve el cable a las bocas 2, 3 y 4.
+2. En cada una, ejecuta `ssh root@192.168.50.1 'for i in lan1 lan2 lan3 lan4; do echo $i $(cat /sys/class/net/$i/carrier); done'`. Debe enlazar `lan2`, `lan3` y `lan4` respectivamente.
+3. Si alguna no coincide, avisa antes del paso B.
 
 ### Paso B — instalación permanente de `base` (squashfs en `rootfs_1`)
 

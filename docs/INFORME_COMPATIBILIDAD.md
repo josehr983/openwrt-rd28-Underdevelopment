@@ -35,7 +35,12 @@ El 14/12/2026 se diagnosticó por SSH un RD28 con r7‑`lowmem` (initramfs, 3 h 
 - `uci-defaults` ya no mete `eth0` en `br-lan`.
 - El CI comprueba las tres cosas.
 - Usar `eth0` como segundo conducto CPU, como hace NSS‑EDMA en el CR880x, requiere soporte multi‑CPU en `yt921x`; queda pendiente.
-- **Pendiente de confirmar en el equipo:** el PC del diagnóstico estaba en el puerto 3 del switch (PHY3), que según `port_map` es la boca 1 (la de arriba).
+- **Confirmado en el equipo (14/12/2026):**
+  - El PC del diagnóstico está en la **boca 1**: numeración grabada en la carcasa, junto al botón RESET.
+  - Las bocas 2–4 estaban vacías.
+  - En vivo, el único puerto de usuario con enlace era el puerto 3 del switch (PHY3), es decir, `lan1` en r9.
+  - Coincide con `port_map` (boca 1 = PHY3).
+  - Las bocas 2–4 (PHY2/1/0) salen de `port_map` y aún no se han comprobado una por una.
 
 ### R9.2 Memoria: lo que es contabilidad y lo que es uso real
 
