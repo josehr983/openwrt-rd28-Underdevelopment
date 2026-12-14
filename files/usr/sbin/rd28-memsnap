@@ -1,0 +1,46 @@
+#!/bin/sh
+# Xiaomi RD28 r8: one memory snapshot, for comparing variants and for
+# following MemAvailable over time. Read-only; changes nothing.
+#   ssh root@192.168.50.1 'rd28-memsnap idle-5min' > memsnap-<variant>-idle-5min.txt
+# Compare snapshots taken at the same moment (e.g. 5 min after Wi-Fi load,
+# APs up, no clients) on the same boot medium. With page_owner (variant
+# "pageowner") stream the full dump to the PC instead of /tmp:
+#   ssh root@192.168.50.1 'cat /sys/kernel/debug/page_owner' | gzip > po.txt.gz
+
+LABEL=${1:-snap}
+echo "=== rd28-memsnap $LABEL $(date) uptime=$(cut -d' ' -f1 /proc/uptime)s"
+echo "variant: $(cat /etc/rd28-variant 2>/dev/null || echo unknown)"
+echo "root: $(awk '$2=="/"{t=$3} END{print t}' /proc/mounts)  cmdline: $(cat /proc/cmdline)"
+echo "radios: $(ls /sys/class/ieee80211 2>/dev/null | tr '\n' ' ')  stations: $(for i in $(iw dev 2>/dev/null | awk '/Interface/{print $2}'); do iw dev "$i" station dump 2>/dev/null | grep -c ^Station; done | tr '\n' ' ')"
+echo "vm: min_free_kbytes=$(cat /proc/sys/vm/min_free_kbytes) watermark_scale_factor=$(cat /proc/sys/vm/watermark_scale_factor 2>/dev/null) panic_on_oom=$(cat /proc/sys/vm/panic_on_oom)"
+
+echo "=== /proc/meminfo"; cat /proc/meminfo
+
+echo "=== zones (pages of 4 KiB): managed / free / min / low / high / reserve"
+awk '/^Node/{z=$4} /^ +pages free/{f=$3} /^ +min /{mi=$2} /^ +low /{lo=$2} /^ +high /{hi=$2}
+     /^ +managed/{ma=$2} /protection:/{pr=$0; sub(/^ +protection: /,"",pr)}
+     /^ +pagesets/{ if (z!="") printf "%-8s managed=%s free=%s min=%s low=%s high=%s protection=%s\n", z, ma, f, mi, lo, hi, pr; z="" }' /proc/zoneinfo
+
+echo "=== buddyinfo (free blocks per order 0..10)"; cat /proc/buddyinfo
+echo "=== pagetypeinfo (free, by migratetype)"; sed -n '1,/^$/p' /proc/pagetypeinfo 2>/dev/null | head -n 30
+
+echo "=== vmstat (selected)"
+grep -E "^(nr_free_pages|nr_slab_reclaimable|nr_slab_unreclaimable|nr_kernel_stack|nr_page_table_pages|nr_shmem|nr_file_pages|nr_anon_pages|nr_unevictable|nr_kernel_misc_reclaimable|pgalloc_dma|pgalloc_normal|allocstall|compact_stall|compact_fail|compact_success|pgmigrate_success|oom_kill|kswapd)" /proc/vmstat
+
+echo "=== slabinfo top 25 by memory (KiB = num_slabs * pagesperslab * 4)"
+awk 'NR>2 { kib=$15*$6*4; printf "%8d KiB  %-28s active=%s total=%s objsize=%s\n", kib, $1, $2, $3, $4 }' /proc/slabinfo 2>/dev/null | sort -rn | head -n 25
+
+echo "=== DMA / reserved memory (boot log)"
+dmesg | grep -E "DMA: preallocated|Memory: |Reserved memory|reserved mem|cma:|ramoops|swiotlb|software IO TLB" | head -n 30
+grep -q ' /sys/kernel/debug ' /proc/mounts || mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+for f in /sys/kernel/debug/dma_pools/*; do [ -f "$f" ] && echo "$(basename "$f") = $(cat "$f")"; done
+
+echo "=== processes by RSS (KiB)"
+for d in /proc/[0-9]*; do
+	r=$(awk '/^VmRSS:/{print $2}' "$d/status" 2>/dev/null)
+	[ -n "$r" ] && echo "$r $(cat "$d/comm" 2>/dev/null)"
+done | sort -rn | head -n 15
+echo "=== tmpfs"; df -k /tmp /dev/shm 2>/dev/null
+echo "=== modules"; lsmod | awk '{s+=$2; print} END{print "total module size: " s " bytes"}' | tail -n 40
+[ -e /sys/kernel/debug/page_owner ] && echo "=== page_owner available: stream it to the PC (see header)"
+echo "=== end $LABEL"

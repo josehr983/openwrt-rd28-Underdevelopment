@@ -1,0 +1,23 @@
+#!/bin/sh
+# Xiaomi RD28 r8: how much of MemAvailable is only the vm.min_free_kbytes
+# reserve? OpenWrt's /etc/init.d/sysctl sets 16384 on this board; stock
+# Xiaomi firmware sets 2048. MemAvailable subtracts the zone watermarks that
+# follow from it, so the same RAM shows a different MemAvailable.
+#   ssh root@192.168.50.1 'rd28-minfree-ab' > minfree-ab.txt
+# Only measures the accounting for a few seconds each and then restores the
+# original value. It does not show whether a lower reserve is safe for
+# ath11k's atomic RX refills: that needs a long run (see HANDOFF).
+
+ORIG=$(cat /proc/sys/vm/min_free_kbytes)
+show() {
+	hi=$(awk '/^ +high /{s+=$2} END{print s*4}' /proc/zoneinfo)
+	printf "min_free_kbytes=%-6s %s  sum(high watermark)=%s kB\n" "$1" \
+		"$(awk '/^(MemFree|MemAvailable):/{printf "%s %6s kB  ", $1, $2}' /proc/meminfo)" "$hi"
+}
+echo "=== rd28-minfree-ab $(date) variant=$(cat /etc/rd28-variant 2>/dev/null) original=$ORIG"
+for v in 16384 8192 4096 2048 "$ORIG"; do
+	echo "$v" > /proc/sys/vm/min_free_kbytes
+	sleep 5
+	show "$v"
+done
+echo "restored: $(cat /proc/sys/vm/min_free_kbytes)"

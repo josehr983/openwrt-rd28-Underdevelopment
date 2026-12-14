@@ -1,0 +1,61 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 06 Dec 2026 17:44:05 +0100
+Subject: [PATCH ath-next v4 07/14] wifi: ath11k: refill the RX buffers of a reap that completed no MSDU
+
+ath11k_dp_process_rx() counts every buffer it takes from the REO
+destination ring in num_buffs_reaped[], but returns early when it
+completed no MSDU:
+
+	if (unlikely(!total_msdu_reaped))
+		goto exit;
+
+That skips both the processing of msdu_list[] and
+ath11k_dp_rxbufs_replenish(). Two kinds of reap end there: one in which
+every entry had a push reason other than routing, whose buffers are
+freed, and one in which the device had written only the leading
+buffers of an MSDU, which stay on the on-stack list and leak. The
+buffers taken are not replaced until more than three quarters of the
+refill ring is free and the host2rxdma interrupt tops it up.
+
+Since commit a1775e732eb9 ("ath11k: avoid additional access to
+ath11k_hal_srng_dst_num_free") total_msdu_reaped counts only a buffer
+with a routing push reason that ends an MSDU; before, it counted every
+buffer taken, so the early return saw only empty reaps.
+
+Process and refill whatever was taken.
+ath11k_dp_rx_process_received_packets() returns at once for an empty
+list and frees an MSDU whose last buffer is missing.
+
+Fixes: a1775e732eb9 ("ath11k: avoid additional access to ath11k_hal_srng_dst_num_free")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 5 +----
+ 1 file changed, 1 insertion(+), 4 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath11k/dp_rx.c b/drivers/net/wireless/ath/ath11k/dp_rx.c
+index 9f6872f2c8e1b..bd4b72da47869 100644
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -2870,9 +2870,6 @@ int ath11k_dp_process_rx(struct ath11k_base *ab, int ring_id,
+ 
+ 	spin_unlock_bh(&srng->lock);
+ 
+-	if (unlikely(!total_msdu_reaped))
+-		goto exit;
+-
+ 	for (i = 0; i < ab->num_radios; i++) {
+ 		if (!num_buffs_reaped[i])
+ 			continue;
+@@ -2885,7 +2882,7 @@ int ath11k_dp_process_rx(struct ath11k_base *ab, int ring_id,
+ 		ath11k_dp_rxbufs_replenish(ab, i, rx_ring, num_buffs_reaped[i],
+ 					   ab->hw_params.hal_params->rx_buf_rbm);
+ 	}
+-exit:
++
+ 	return total_msdu_reaped;
+ }
+ 
+-- 
+2.53.0
+
+

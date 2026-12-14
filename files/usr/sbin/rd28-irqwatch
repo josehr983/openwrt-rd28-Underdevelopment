@@ -1,0 +1,44 @@
+#!/bin/sh
+# Xiaomi RD28 r8: where the CPU time goes during a throughput test.
+# Prints per-CPU usage, interrupt and softirq deltas over N seconds.
+#   ssh root@192.168.50.1 'rd28-irqwatch 30' > irq-<test>.txt
+# Start it, then start iperf3 within a second or two.
+
+N=${1:-30}
+T=/tmp/rd28-irqwatch.$$
+mkdir -p "$T"
+snap() {
+	cat /proc/interrupts > "$T/irq.$1"
+	cat /proc/softirqs > "$T/sirq.$1"
+	grep '^cpu' /proc/stat > "$T/stat.$1"
+}
+snap a
+sleep "$N"
+snap b
+
+echo "=== rd28-irqwatch ${N}s $(date) variant=$(cat /etc/rd28-variant 2>/dev/null)"
+for c in /sys/devices/system/cpu/cpu[0-9]*/cpufreq; do
+	[ -d "$c" ] && echo "$(basename "$(dirname "$c")"): $(cat "$c/scaling_governor" 2>/dev/null) cur=$(cat "$c/scaling_cur_freq" 2>/dev/null) max=$(cat "$c/scaling_max_freq" 2>/dev/null)"
+done
+echo "packet_steering: $(uci -q get network.globals.packet_steering || echo unset)  rps: $(for q in /sys/class/net/*/queues/rx-0/rps_cpus; do printf '%s=%s ' "$(echo "$q" | cut -d/ -f5)" "$(cat "$q")"; done)"
+
+echo "=== CPU usage % (user nice system idle iowait irq softirq)"
+awk 'FNR==NR { for (i=2;i<=NF;i++) a[$1,i]=$i; next }
+     { t=0; for (i=2;i<=NF;i++) { d[i]=$i-a[$1,i]; t+=d[i] }
+       if (t>0) printf "%-5s usr %5.1f sys %5.1f idle %5.1f irq %5.1f softirq %5.1f\n", $1, 100*(d[2]+d[3])/t, 100*d[4]/t, 100*d[5]/t, 100*d[7]/t, 100*d[8]/t }' \
+     "$T/stat.a" "$T/stat.b"
+
+echo "=== interrupts (delta, busiest first)"
+awk 'FNR==1 { ncpu=NF; next }
+     FNR==NR { k=$1; s=""; for (i=2;i<=ncpu+1;i++) a[k,i]=$i; next }
+     FNR>1 { k=$1; line=""; tot=0
+       for (i=2;i<=ncpu+1;i++) { v=$i-a[k,i]; tot+=v; line=line sprintf(" %9d", v) }
+       name=""; for (i=ncpu+2;i<=NF;i++) name=name " " $i
+       if (tot>0) printf "%10d %-6s%s %s\n", tot, k, line, name }' \
+     "$T/irq.a" "$T/irq.b" | sort -rn | head -n 20
+
+echo "=== softirqs (delta per CPU)"
+awk 'FNR==1 { next } FNR==NR { for (i=2;i<=NF;i++) a[$1,i]=$i; next }
+     FNR>1 { line=""; tot=0; for (i=2;i<=NF;i++) { v=$i-a[$1,i]; tot+=v; line=line sprintf(" %9d", v) }
+       if (tot>0) printf "%-10s%s\n", $1, line }' "$T/sirq.a" "$T/sirq.b"
+rm -rf "$T"

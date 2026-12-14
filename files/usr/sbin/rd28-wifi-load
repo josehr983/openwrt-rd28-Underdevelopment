@@ -1,5 +1,6 @@
 #!/bin/sh
-# Xiaomi RD28 r7: load ath11k by hand, after Ethernet and SSH are up.
+# Xiaomi RD28: load ath11k by hand, after Ethernet and SSH are up.
+# (r8: /etc/init.d/rd28-wifi also runs it with --auto on the installed system.)
 #
 # Run it over SSH with the output on the PC, e.g.
 #   ssh root@192.168.50.1 'rd28-wifi-load' | tee rd28-wifi-load.txt
@@ -8,6 +9,9 @@
 
 LOG=/tmp/rd28-wifi-load.log
 : > "$LOG"
+AUTO=0
+[ "$1" = "--auto" ] && AUTO=1
+LATCH=/etc/rd28-wifi-latch
 
 say() {
 	echo "$*" | tee -a "$LOG"
@@ -27,6 +31,11 @@ mem before
 # OOM panic instead, so pstore records it and the board warm-reboots in 1 s.
 echo 1 > /proc/sys/vm/panic_on_oom
 say "vm.panic_on_oom=1 (OOM -> panic -> pstore + reboot)"
+if [ $AUTO = 1 ]; then
+	echo "boot $(cut -d' ' -f1 /proc/uptime)s $(date)" > "$LATCH"
+	sync
+	say "latch $LATCH written (removed once the radios survive 60 s)"
+fi
 
 # 1-second memory sampler into pstore (pmsg) and the log, for fast collapses
 (
@@ -64,5 +73,14 @@ say "--- dmesg (ath11k/q6/oom)"
 dmesg | grep -iE "ath11k|remoteproc|q6|smem|board|bdf|cal|oom|memory" | tee -a "$LOG"
 mem end
 kill $SAMPLER 2>/dev/null
+NPHY=$(ls /sys/class/ieee80211 2>/dev/null | wc -l)
+if [ "$NPHY" -ge 2 ]; then
+	sleep 20
+	echo 0 > /proc/sys/vm/panic_on_oom
+	say "radios up ($NPHY phys); vm.panic_on_oom=0"
+	[ $AUTO = 1 ] && rm -f "$LATCH" && sync && say "latch removed"
+else
+	say "only $NPHY radio(s) came up; latch kept, vm.panic_on_oom stays 1"
+fi
 say "1 s memory samples:"; cat "$LOG.mem" 2>/dev/null
 say "done; full log in $LOG (and $LOG.mem)"

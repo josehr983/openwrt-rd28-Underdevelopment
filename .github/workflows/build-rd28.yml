@@ -28,7 +28,8 @@ permissions:
 
 concurrency:
   group: rd28-${{ github.ref }}
-  cancel-in-progress: true
+  # Never cancel a build that is already running; a newer push waits for it.
+  cancel-in-progress: false
 
 env:
   OPENWRT_REF: ${{ github.event.inputs.openwrt_ref || 'c3911edfb70a827f6bd136573628031ef2217b5d' }}
@@ -48,10 +49,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # noload: control = r6 with only the ath11k autoload removed (same kernel/DTB as r6)
-        # diag:   noload + pstore/ramoops + earlycon
-        # lowmem: diag + LKML ath11k low-memory DP ring profile (patches/lowmem)
-        variant: [noload, diag, lowmem]
+        # base = r7 lowmem + r8 userland; every other variant = base + ONE change
+        # (see scripts/apply-rd28.py section 8), so each is measured against base.
+        variant: [base, rxfix, monlazy, cpool2m, cpool512k, tz4m, fwmode2, pageowner]
     env:
       RD28_VARIANT: ${{ matrix.variant }}
 
@@ -106,8 +106,9 @@ jobs:
           done
           ./scripts/feeds update -i
           ./scripts/feeds install -p luci luci luci-i18n-base-es luci-i18n-firewall-es luci-proto-wireguard \
+            luci-app-wol luci-i18n-wol-es \
             2>&1 | tee -a "$GITHUB_WORKSPACE/logs/feeds.log"
-          ./scripts/feeds install -p packages nano 2>&1 | tee -a "$GITHUB_WORKSPACE/logs/feeds.log"
+          ./scripts/feeds install -p packages nano iperf3 etherwake 2>&1 | tee -a "$GITHUB_WORKSPACE/logs/feeds.log"
           if grep -qiE "recursive dependency|circular" "$GITHUB_WORKSPACE/logs/feeds.log"; then
             echo "::error::Recursive dependency reported by feeds"; exit 1
           fi
@@ -137,7 +138,8 @@ jobs:
           for sym in CONFIG_TARGET_qualcommax_ipq50xx_DEVICE_xiaomi_rd28 CONFIG_TARGET_ROOTFS_INITRAMFS \
                      CONFIG_PACKAGE_luci CONFIG_PACKAGE_kmod-ath11k-ahb CONFIG_PACKAGE_ath11k-firmware-ipq5018-qcn6122 \
                      CONFIG_PACKAGE_kmod-wireguard CONFIG_PACKAGE_luci-proto-wireguard CONFIG_PACKAGE_luci-i18n-base-es \
-                     CONFIG_TARGET_DEFAULT_LAN_IP_FROM_PREINIT CONFIG_PACKAGE_uboot-envtools; do
+                     CONFIG_TARGET_DEFAULT_LAN_IP_FROM_PREINIT CONFIG_PACKAGE_uboot-envtools \
+                     CONFIG_PACKAGE_iperf3 CONFIG_PACKAGE_ethtool CONFIG_PACKAGE_luci-app-wol CONFIG_PACKAGE_kmod-tun; do
             grep -qx "${sym}=y" .config || { echo "::error::$sym is not selected after defconfig"; exit 1; }
           done
           grep -qx 'CONFIG_TARGET_PREINIT_IP="192.168.50.1"' .config || { echo "::error::preinit/LAN IP not 192.168.50.1"; exit 1; }
@@ -203,12 +205,21 @@ jobs:
           ls -l /tmp/rd28.dtb
           dtc -I dtb -O dts /tmp/rd28.dtb -o "$GITHUB_WORKSPACE/logs/ipq5018-rd28.decompiled.dts" 2>/dev/null
           grep -q 'motorcomm,yt9215' "$GITHUB_WORKSPACE/logs/ipq5018-rd28.decompiled.dts"
-          if [ "$RD28_VARIANT" = noload ]; then
-            ! grep -qE 'ramoops|earlycon' "$GITHUB_WORKSPACE/logs/ipq5018-rd28.decompiled.dts" || { echo "::error::noload must keep r6's DTB"; exit 1; }
-          else
-            grep -q 'compatible = "ramoops"' "$GITHUB_WORKSPACE/logs/ipq5018-rd28.decompiled.dts"
-            grep -q 'earlycon' "$GITHUB_WORKSPACE/logs/ipq5018-rd28.decompiled.dts"
-          fi
+          D="$GITHUB_WORKSPACE/logs/ipq5018-rd28.decompiled.dts"
+          grep -q 'compatible = "ramoops"' "$D"
+          grep -q 'earlycon' "$D"
+          # each variant's DT change, present in it and absent elsewhere
+          want() { if [ "$1" = yes ]; then grep -qE "$2" "$D" || { echo "::error::$RD28_VARIANT: DT lacks $2"; exit 1; }
+                   else ! grep -qE "$2" "$D" || { echo "::error::$RD28_VARIANT: DT must not have $2"; exit 1; }; fi; }
+          v() { [ "$RD28_VARIANT" = "$1" ] && echo yes || echo no; }
+          want "$(v cpool512k)" 'coherent_pool=512K'
+          want "$( [ "$RD28_VARIANT" = cpool512k ] && echo no || echo yes)" 'coherent_pool=2M'
+          want "$(v pageowner)" 'page_owner=on'
+          want "$(v fwmode2)" 'qcom,ath11k-fw-memory-mode = <0x02>'
+          want "$( [ "$RD28_VARIANT" = fwmode2 ] && echo no || echo yes)" 'qcom,ath11k-fw-memory-mode = <0x01>'
+          want "$(v tz4m)" 'reg = <0x00 0x4ac00000 0x00 0x400000>'
+          want "$( [ "$RD28_VARIANT" = tz4m ] && echo no || echo yes)" 'reg = <0x00 0x4ac00000 0x00 0x200000>'
+          grep -E 'bootargs|fw-memory-mode|4ac00000' "$D"
           echo "DTS pre-check OK"
 
       - name: Build firmware (verbose log)
@@ -261,6 +272,7 @@ jobs:
           diff /tmp/expected-board2 "$GITHUB_WORKSPACE/logs/image-board2.sha256" || { echo "::error::board-2.bin in image differs from generated one"; exit 1; }
           for f in etc/uci-defaults/90-rd28-bolivia etc/hotplug.d/ieee80211/90-rd28-country \
                    etc/init.d/rd28-bootcheck usr/sbin/rd28-bdf usr/sbin/rd28-wifi-load usr/sbin/rd28-diag \
+                   etc/init.d/rd28-wifi usr/sbin/rd28-memsnap usr/sbin/rd28-irqwatch usr/sbin/rd28-minfree-ab \
                    etc/rd28-variant; do
             [ -e "$RX/$f" ] || [ -e "$RX/rom/$f" ] || { echo "::error::$f missing from rootfs"; exit 1; }
           done
@@ -274,23 +286,28 @@ jobs:
           # r7: ath11k must not be loaded at boot; pstore must be in the kernel
           ls "$RX/etc/modules.d" | tee "$GITHUB_WORKSPACE/logs/modules.d.txt"
           if ls "$RX/etc/modules.d" | grep -qi ath11k; then echo "::error::ath11k still auto-loads"; exit 1; fi
-          if [ "$RD28_VARIANT" = noload ]; then
-            # Control: kernel FIT must be byte-identical to r6's
-            K=$(tar -xOf "$TARGET_DIR"/*-"$DEVICE"-squashfs-sysupgrade.bin sysupgrade-"$DEVICE"/kernel | sha256sum | cut -d' ' -f1)
-            echo "kernel FIT sha256: $K"
-            [ "$K" = "927628b1d463f5987466e9abeaa3ee6185417f06734e62279d2023c4c72499ed" ] || echo "::warning::noload kernel differs from r6 ($K)"
+          K=$(tar -xOf "$TARGET_DIR"/*-"$DEVICE"-squashfs-sysupgrade.bin sysupgrade-"$DEVICE"/kernel | sha256sum | cut -d' ' -f1)
+          echo "kernel FIT sha256 ($RD28_VARIANT): $K" | tee "$GITHUB_WORKSPACE/logs/kernel-fit.sha256"
+          for sym in CONFIG_PSTORE CONFIG_PSTORE_RAM CONFIG_PSTORE_CONSOLE CONFIG_PSTORE_PMSG; do
+            grep -qx "$sym=y" "$KDIR/.config" || { echo "::error::$sym not set"; exit 1; }
+          done
+          # every variant's code change: present in it, absent from the others
+          has() {  # has <yes|no> <file> <pattern> <what>
+            if [ "$1" = yes ]; then grep -q "$3" "$2" || { echo "::error::$RD28_VARIANT: $4 missing from $2"; exit 1; }
+            else ! grep -q "$3" "$2" || { echo "::error::$RD28_VARIANT: $4 leaked into $2"; exit 1; }; fi; }
+          v() { [ "$RD28_VARIANT" = "$1" ] && echo yes || echo no; }
+          ATHD=$(dirname "$(find build_dir -path '*backports-*/drivers/net/wireless/ath/ath11k/dp.c' | head -n1)")
+          [ -f "$ATHD/dp.c" ] || { echo "::error::built ath11k sources not found"; exit 1; }
+          echo "ath11k source: $ATHD"
+          has yes "$ATHD/dp.c" ath11k_dp_profile_low_mem "lowmem DP profile"
+          has "$(v rxfix)" "$ATHD/dp_rx.c" ath11k_dp_rx_unmap_buf "RX fixes v4"
+          has "$(v monlazy)" "$ATHD/dp_rx.c" ath11k_dp_rxdma_mon_buf_ring_setup "lazy monitor buffers"
+          cp=no; case "$RD28_VARIANT" in cpool2m|cpool512k) cp=yes;; esac
+          has "$cp" "$KDIR/drivers/soc/qcom/mdt_loader.c" '&dma_ptr, GFP_KERNEL' "0828 (MPD segments GFP_KERNEL)"
+          if [ "$RD28_VARIANT" = pageowner ]; then
+            grep -qx "CONFIG_PAGE_OWNER=y" "$KDIR/.config" || { echo "::error::CONFIG_PAGE_OWNER not set"; exit 1; }
           else
-            for sym in CONFIG_PSTORE CONFIG_PSTORE_RAM CONFIG_PSTORE_CONSOLE CONFIG_PSTORE_PMSG; do
-              grep -qx "$sym=y" "$KDIR/.config" || { echo "::error::$sym not set"; exit 1; }
-            done
-          fi
-          DPC=$(find build_dir -path '*backports-*/drivers/net/wireless/ath/ath11k/dp.c' | head -n1)
-          [ -n "$DPC" ] || { echo "::error::built ath11k dp.c not found"; exit 1; }
-          echo "ath11k source: $DPC"
-          if [ "$RD28_VARIANT" = lowmem ]; then
-            grep -q ath11k_dp_profile_low_mem "$DPC" || { echo "::error::lowmem patch not in the built ath11k"; exit 1; }
-          else
-            ! grep -q ath11k_dp_profile_low_mem "$DPC" || { echo "::error::lowmem patch leaked into $RD28_VARIANT"; exit 1; }
+            ! grep -qx "CONFIG_PAGE_OWNER=y" "$KDIR/.config" || { echo "::error::page_owner leaked into $RD28_VARIANT"; exit 1; }
           fi
           grep -qx "$(tr -d '[:space:]' < "$GITHUB_WORKSPACE/RELEASE")-$RD28_VARIANT" "$RX/etc/rd28-variant"
           grep -q "192.168.50.1" "$RX/etc/board.d/99-lan-ip" || { echo "::error::default LAN IP not set"; exit 1; }
@@ -373,7 +390,7 @@ jobs:
       - name: Checkout RD28 sources
         uses: actions/checkout@v4
 
-      - name: Download both variants
+      - name: Download all variants
         uses: actions/download-artifact@v4
         with:
           pattern: rd28-images-*-${{ github.run_number }}
@@ -386,18 +403,18 @@ jobs:
         run: |
           ls -la out
           VARIANTS=""
-          for v in noload diag lowmem; do [ -s "out/sha256sums-$v.txt" ] && VARIANTS="$VARIANTS $v"; done
+          for v in base rxfix monlazy cpool2m cpool512k tz4m fwmode2 pageowner; do [ -s "out/sha256sums-$v.txt" ] && VARIANTS="$VARIANTS $v"; done
           [ -n "$VARIANTS" ] || { echo "::error::no variant built"; exit 1; }
           echo "publishing:$VARIANTS"
           TAG="rd28-$(date -u +%Y%m%d)-$(tr -d '[:space:]' < RELEASE)"
           if gh release view "$TAG" >/dev/null 2>&1; then TAG="$TAG-b${{ github.run_number }}"; fi
           {
-            echo "Xiaomi RD28 (AX3000 NE) - DIAGNOSTIC BUILD - UNTESTED ON HARDWARE"
+            echo "Xiaomi RD28 (AX3000 NE) - r8 MEASUREMENT BUILD - UNTESTED ON HARDWARE"
             echo
             echo "Variants built:$VARIANTS"
-            echo "noload = r6 with ath11k not auto-loaded (control, same kernel/DTB as r6);"
-            echo "diag = noload + pstore/ramoops + earlycon; lowmem = diag + LKML ath11k low-memory DP rings."
-            echo "Read HANDOFF_QWEN.md first."
+            echo "base = r7 lowmem + late Wi-Fi service with crash latch + measuring tools + WoL."
+            echo "Every other variant = base + ONE change (rxfix, monlazy, cpool2m, cpool512k, tz4m, fwmode2, pageowner);"
+            echo "measure each against base. Read HANDOFF_QWEN.md first."
             echo
             echo '```'
             cat out/revisions.txt

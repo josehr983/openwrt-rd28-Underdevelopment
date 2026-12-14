@@ -1,0 +1,35 @@
+#!/bin/sh /etc/rc.common
+# Xiaomi RD28 r8: load ath11k late, once the board is reachable, with a latch.
+#
+# ath11k is not auto-loaded (r6 died loading it at boot). On the installed
+# (squashfs + overlay) system this loads it 30 s after boot. Before loading it
+# writes /etc/rd28-wifi-latch to flash and removes it only after the radios
+# came up and survived 60 s. If the board panics or hangs while loading, the
+# next boot finds the latch and skips Wi-Fi, so Ethernet/SSH/LuCI stay up.
+#   rm /etc/rd28-wifi-latch       retry on next boot
+#   touch /etc/rd28-wifi-manual   never auto-load (use rd28-wifi-load by hand)
+# The RAM-only initramfs image never auto-loads: testers run rd28-wifi-load.
+
+START=98
+
+boot() {
+	start
+}
+
+start() {
+	. /lib/functions.sh
+	[ "$(board_name)" = "xiaomi,rd28" ] || return 0
+	if [ "$(awk '$2=="/"{t=$3} END{print t}' /proc/mounts)" != "overlay" ]; then
+		logger -t rd28-wifi "initramfs: not auto-loading ath11k (run rd28-wifi-load)"
+		return 0
+	fi
+	if [ -e /etc/rd28-wifi-manual ]; then
+		logger -t rd28-wifi "/etc/rd28-wifi-manual present: not auto-loading"
+		return 0
+	fi
+	if [ -e /etc/rd28-wifi-latch ]; then
+		logger -t rd28-wifi "previous Wi-Fi load did not finish ($(cat /etc/rd28-wifi-latch)); skipping. rm /etc/rd28-wifi-latch to retry"
+		return 0
+	fi
+	( sleep 30; /usr/sbin/rd28-wifi-load --auto > /dev/null 2>&1 ) &
+}

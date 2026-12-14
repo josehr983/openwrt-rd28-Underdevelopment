@@ -222,22 +222,30 @@ if added:
     kcfg.write_bytes(data.encode("utf-8"))
 print(f"+ target/linux/qualcommax/ipq50xx/config-default: {syms}")
 
-# --- 8. r7 diagnostics -----------------------------------------------------------
-# Variants: noload = r6 with only the ath11k autoload removed (control: same
-# kernel and DTB as r6); diag = noload + pstore/ramoops + earlycon;
-# lowmem = diag + LKML low-memory DP ring profile for ath11k.
+# --- 8. r8 base: r7 "lowmem" (late ath11k load, pstore/ramoops, earlycon, LKML
+# low-memory DP ring profile) plus one optional change per variant, so each
+# change can be measured against "base" on its own:
+#   base       r7 lowmem + r8 userland (late Wi-Fi service, measuring tools)
+#   rxfix      + RX fixes v4 for ath11k (11 patches; two fix RX buffer leaks)
+#   monlazy    + RXDMA monitor buffers allocated only when monitor mode starts
+#   cpool2m    + 0828: Q6 MPD segment buffers with GFP_KERNEL (coherent_pool=2M kept)
+#   cpool512k  + 0828 and coherent_pool=512K
+#   tz4m       + &tz_region widened from 2 MiB to the 4 MiB the stock DT reserves
+#   fwmode2    + qcom,ath11k-fw-memory-mode = <2> on both radios
+#   pageowner  + CONFIG_PAGE_OWNER and page_owner=on (diagnostic; costs RAM)
 import os
-variant = os.environ.get("RD28_VARIANT", "diag")
-if variant not in ("noload", "diag", "lowmem"):
-    die(f"unknown RD28_VARIANT {variant!r}")
+VARIANTS = ("base", "rxfix", "monlazy", "cpool2m", "cpool512k", "tz4m", "fwmode2", "pageowner")
+variant = os.environ.get("RD28_VARIANT", "base")
+if variant not in VARIANTS:
+    die(f"unknown RD28_VARIANT {variant!r} (one of {', '.join(VARIANTS)})")
 
 # ath11k_ahb is the only ath11k module with AUTOLOAD (ath11k comes in as its
 # dependency). Without it the radios -- and the Q6 that powers them -- stay off
-# until someone runs "rd28-wifi-load" after Ethernet and SSH are up.
+# until /etc/init.d/rd28-wifi (installed system) or "rd28-wifi-load" loads them.
 athmk = ow / "package/kernel/mac80211/ath.mk"
 insert_after(athmk, "  FILES:=$(PKG_BUILD_DIR)/drivers/net/wireless/ath/ath11k/ath11k_ahb.ko\n",
-    "  # RD28 r7 diagnostic build: AUTOLOAD removed below; load with rd28-wifi-load\n",
-    "RD28 r7 diagnostic build: AUTOLOAD removed")
+    "  # RD28: AUTOLOAD removed below; loaded late by rd28-wifi / rd28-wifi-load\n",
+    "RD28: AUTOLOAD removed")
 data = athmk.read_text(encoding="utf-8")
 line = "  AUTOLOAD:=$(call AutoProbe,ath11k_ahb)\n"
 if line in data:
@@ -245,46 +253,97 @@ if line in data:
     athmk.write_bytes(data.replace(line, "").encode("utf-8"))
     print("- package/kernel/mac80211/ath.mk: ath11k_ahb AUTOLOAD removed")
 
-data = kcfg.read_text(encoding="utf-8")
-pst = [] if variant == "noload" else ["CONFIG_PSTORE=y", "CONFIG_PSTORE_RAM=y", "CONFIG_PSTORE_CONSOLE=y",
-       "CONFIG_PSTORE_PMSG=y", "# CONFIG_PSTORE_COMPRESS is not set",
-       "# CONFIG_PSTORE_FTRACE is not set", "# CONFIG_PSTORE_BLK is not set"]
-add_lines = [l for l in pst if l not in data]
-if add_lines:
-    kcfg.write_bytes((data.rstrip("\n") + "\n" + "\n".join(add_lines) + "\n").encode("utf-8"))
-if pst:
-    print("+ target/linux/qualcommax/ipq50xx/config-default: pstore/ramoops")
+def kconfig_add(lines, why):
+    data = kcfg.read_text(encoding="utf-8")
+    add = [l for l in lines if l not in data]
+    if add:
+        kcfg.write_bytes((data.rstrip("\n") + "\n" + "\n".join(add) + "\n").encode("utf-8"))
+    print(f"+ target/linux/qualcommax/ipq50xx/config-default: {why}")
 
-if variant != "noload":
-    dts = QCAX / "dts/ipq5018-rd28.dts"
-    insert_after(dts, '		bootargs-append = " root=/dev/ubiblock0_1 swiotlb=1 coherent_pool=2M',
-        ' earlycon', 'coherent_pool=2M earlycon')
-    insert_after(dts, '		stdout-path = "serial0:115200n8";\n	};\n',
-        "\n"
-        "	/*\n"
-        "	 * pstore/ramoops in the last MiB of the 256 MiB RAM: outside every\n"
-        "	 * region the OpenWrt DT reserves (TZ/U-Boot/SBL/SMEM 0x4a4-0x4ae, WCSS\n"
-        "	 * 0x4b000000-0x4e000000) and away from the 0x4e000000-0x4e100000 window\n"
-        "	 * the stock DT reserves. Survives a warm reboot (panic, oops, watchdog).\n"
-        "	 */\n"
-        "	reserved-memory {\n"
-        "		ramoops@4ff00000 {\n"
-        "			compatible = \"ramoops\";\n"
-        "			reg = <0x0 0x4ff00000 0x0 0x100000>;\n"
-        "			record-size = <0x20000>;\n"
-        "			console-size = <0x40000>;\n"
-        "			pmsg-size = <0x20000>;\n"
-        "			ecc-size = <16>;\n"
-        "		};\n"
-        "	};\n",
-        "ramoops@4ff00000")
+kconfig_add(["CONFIG_PSTORE=y", "CONFIG_PSTORE_RAM=y", "CONFIG_PSTORE_CONSOLE=y",
+             "CONFIG_PSTORE_PMSG=y", "# CONFIG_PSTORE_COMPRESS is not set",
+             "# CONFIG_PSTORE_FTRACE is not set", "# CONFIG_PSTORE_BLK is not set"], "pstore/ramoops")
 
-# --- 9. Variant "lowmem": LKML low-memory DP ring profile for ath11k ----------
-if variant == "lowmem":
-    src = repo / "patches/lowmem/999-ath11k-low-memory-dp-profile.patch"
-    dst = ow / "package/kernel/mac80211/patches/ath11k" / src.name
-    shutil.copyfile(src, dst)
-    print(f"+ {dst.relative_to(ow)} (variant lowmem)")
+dts = QCAX / "dts/ipq5018-rd28.dts"
+BOOTARGS = '		bootargs-append = " root=/dev/ubiblock0_1 swiotlb=1 coherent_pool=2M'
+insert_after(dts, BOOTARGS, ' earlycon', 'coherent_pool=2M earlycon')
+insert_after(dts, '		stdout-path = "serial0:115200n8";\n	};\n',
+    "\n"
+    "	/*\n"
+    "	 * pstore/ramoops in the last MiB of the 256 MiB RAM: outside every\n"
+    "	 * region the OpenWrt DT reserves (TZ/U-Boot/SBL/SMEM 0x4a4-0x4ae, WCSS\n"
+    "	 * 0x4b000000-0x4e000000) and away from the 0x4e000000-0x4e100000 window\n"
+    "	 * the stock DT reserves. Survives a warm reboot (panic, oops, watchdog).\n"
+    "	 */\n"
+    "	reserved-memory {\n"
+    "		ramoops@4ff00000 {\n"
+    "			compatible = \"ramoops\";\n"
+    "			reg = <0x0 0x4ff00000 0x0 0x100000>;\n"
+    "			record-size = <0x20000>;\n"
+    "			console-size = <0x40000>;\n"
+    "			pmsg-size = <0x20000>;\n"
+    "			ecc-size = <16>;\n"
+    "		};\n"
+    "	};\n",
+    "ramoops@4ff00000")
+
+athp = ow / "package/kernel/mac80211/patches/ath11k"
+def copy_patches(sub, dst_dir):
+    srcs = sorted((repo / "patches" / sub).glob("*.patch"))
+    if not srcs:
+        die(f"no patches in patches/{sub}")
+    for src in srcs:
+        dst = dst_dir / src.name
+        if dst.exists():
+            die(f"{dst} already exists")
+        shutil.copyfile(src, dst)
+        print(f"+ {dst.relative_to(ow)}")
+
+# --- 9. LKML low-memory DP ring profile for ath11k (every r8 variant) ----------
+copy_patches("lowmem", athp)
+
+# --- 10. The one change of this variant -----------------------------------------
+def dts_sub(old, new, marker):
+    data = dts.read_text(encoding="utf-8")
+    if marker in data:
+        return
+    if data.count(old) < 1:
+        die(f"{dts.name}: anchor not found: {old!r}")
+    dts.write_bytes(data.replace(old, new).encode("utf-8"))
+    print(f"~ {dts.relative_to(ow)}: {old.strip()!r} -> {new.strip()!r}")
+
+if variant == "rxfix":
+    copy_patches("rxfix", athp)
+elif variant == "monlazy":
+    copy_patches("monlazy", athp)
+elif variant in ("cpool2m", "cpool512k"):
+    copy_patches("cpool", QCAX / "patches-6.18")
+    if variant == "cpool512k":
+        dts_sub("coherent_pool=2M earlycon", "coherent_pool=512K earlycon", "coherent_pool=512K")
+elif variant == "tz4m":
+    data = dts.read_text(encoding="utf-8")
+    if "RD28-TZ4M" in data:
+        die("tz4m applied twice")
+    data = data.rstrip("\n") + (
+        "\n\n/* RD28-TZ4M: the stock DT reserves 4 MiB for TZ at 0x4ac00000; upstream\n"
+        " * ipq5018.dtsi only 2 MiB, which hands 0x4ae00000-0x4b000000 to Linux. */\n"
+        "&tz_region {\n\treg = <0x0 0x4ac00000 0x0 0x400000>;\n};\n")
+    dts.write_bytes(data.encode("utf-8"))
+    print(f"+ {dts.relative_to(ow)}: &tz_region 4 MiB")
+elif variant == "fwmode2":
+    data = dts.read_text(encoding="utf-8")
+    n = data.count("qcom,ath11k-fw-memory-mode = <1>;")
+    if n != 2:
+        die(f"expected 2 fw-memory-mode <1> properties, found {n}")
+    dts.write_bytes(data.replace("qcom,ath11k-fw-memory-mode = <1>;",
+                                 "qcom,ath11k-fw-memory-mode = <2>;").encode("utf-8"))
+    print(f"~ {dts.relative_to(ow)}: ath11k fw memory mode 1 -> 2 (both radios)")
+elif variant == "pageowner":
+    kconfig_add(["CONFIG_PAGE_OWNER=y", "CONFIG_PAGE_EXTENSION=y", "CONFIG_STACKTRACE=y",
+                 "CONFIG_STACKDEPOT=y", "# CONFIG_PAGE_TABLE_CHECK is not set",
+                 "# CONFIG_DEBUG_PAGEALLOC is not set", "# CONFIG_PAGE_POISONING is not set"],
+                "page_owner")
+    insert_after(dts, "coherent_pool=2M earlycon", " page_owner=on", "page_owner=on")
 print(f"variant: {variant}")
 
 print("RD28 integration complete.")

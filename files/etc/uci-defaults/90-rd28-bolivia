@@ -14,6 +14,9 @@ EOF
 # Mark successful boots for the stock U-Boot slot logic (see the script)
 [ -x /etc/init.d/rd28-bootcheck ] && /etc/init.d/rd28-bootcheck enable
 
+# Late ath11k load with a crash latch (installed system only; see the script)
+[ -x /etc/init.d/rd28-wifi ] && /etc/init.d/rd28-wifi enable
+
 # Regulatory domain is applied when the radios appear (see
 # /etc/hotplug.d/ieee80211/90-rd28-country); remember the wish here.
 touch /etc/rd28-country-bo

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Xiaomi RD28 r7: collect boot diagnostics, including what pstore/ramoops kept
+# Xiaomi RD28: collect boot diagnostics, including what pstore/ramoops kept
 # from the previous boot (kernel panic, oops, watchdog reset, rd28-wifi-load).
 #   ssh root@192.168.50.1 'rd28-diag' > rd28-diag.txt
 
@@ -10,7 +10,23 @@ echo "=== cmdline"; cat /proc/cmdline
 echo "=== memory"; free; grep -E "^(MemTotal|MemFree|MemAvailable|Slab|SUnreclaim|CmaTotal):" /proc/meminfo
 echo "=== U-Boot flags"; fw_printenv 2>/dev/null | grep -E "^flag_"
 echo "=== modules"; lsmod | grep -E "ath11k|mac80211|cfg80211|qrtr" || echo "(ath11k not loaded)"
-echo "=== /etc/modules.d (ath11k must be absent in r7)"; ls /etc/modules.d/ | grep -i ath || echo "(none)"
+echo "=== /etc/modules.d (ath11k must be absent: loaded late)"; ls /etc/modules.d/ | grep -i ath || echo "(none)"
+echo "=== late Wi-Fi (r8)"
+echo "rd28-wifi enabled: $(/etc/init.d/rd28-wifi enabled 2>/dev/null && echo yes || echo no)  latch: $(cat /etc/rd28-wifi-latch 2>/dev/null || echo none)  manual: $([ -e /etc/rd28-wifi-manual ] && echo yes || echo no)"
+logread 2>/dev/null | grep -E "rd28-wifi" | tail -n 5
+echo "=== DMA pools / reserved memory"
+dmesg | grep -E "DMA: preallocated|Memory: |Reserved memory" | head -n 10
+echo "=== LuCI"
+# Without a session LuCI answers 403 + "X-LuCI-Login-Required: yes" + the
+# login form: that is normal. A 403 WITHOUT that header is a real problem.
+pgrep -x uhttpd >/dev/null && echo "uhttpd running" || echo "uhttpd NOT running"
+r=$(printf 'GET /cgi-bin/luci/ HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n' | nc 127.0.0.1 80 2>/dev/null | head -c 4000)
+if [ -z "$r" ]; then echo "(no answer on 127.0.0.1:80 or no nc)"
+else
+	echo "$r" | head -n 1
+	echo "$r" | grep -qi "X-LuCI-Login-Required: yes" && echo "login required (normal 403 without a session)"
+	echo "$r" | grep -q 'name="luci_password"' && echo "login form present"
+fi
 
 echo "=== pstore (previous boot)"
 grep -q ' /sys/fs/pstore ' /proc/mounts || mount -t pstore pstore /sys/fs/pstore 2>/dev/null

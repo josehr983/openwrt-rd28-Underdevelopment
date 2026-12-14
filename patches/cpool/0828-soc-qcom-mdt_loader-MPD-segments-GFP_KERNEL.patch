@@ -1,0 +1,41 @@
+From: RD28 port <noreply@users.noreply.github.com>
+Subject: [PATCH] soc: qcom: mdt_loader: allocate MPD segment buffers with GFP_KERNEL
+
+mdt_load_split_segment_dma() (OpenWrt patch 0812) allocates the argument
+block and the bounce buffer of every Q6 user-PD firmware segment with a
+bare GFP_DMA. That mask has no __GFP_DIRECT_RECLAIM, so on a non-coherent
+device with CONFIG_DMA_DIRECT_REMAP dma_direct_alloc() serves it from the
+atomic coherent pools (kernel/dma/direct.c: dma_direct_use_pool()). Those
+pools are sized by coherent_pool=, which is why the ipq50xx boards pass
+coherent_pool=2M.
+
+The function sleeps anyway (request_firmware() follows), so allocate with
+GFP_KERNEL. The buffers then come from the page allocator (no CMA on this
+target), as physically contiguous blocks of get_order(segment size), and
+are freed again after the segment is handed to TrustZone.
+
+Equivalent of patch 0828 of kuncy7/openwrt-nss-edma, written for the
+OpenWrt tree that still carries 0812. RD28 variants cpool2m/cpool512k only.
+---
+diff --git a/drivers/soc/qcom/mdt_loader.c b/drivers/soc/qcom/mdt_loader.c
+index b33ed2c..af2c78c 100644
+--- a/drivers/soc/qcom/mdt_loader.c
++++ b/drivers/soc/qcom/mdt_loader.c
+@@ -122,7 +122,7 @@ static int mdt_load_split_segment_dma(int pas_id, unsigned int segment,
+ 	dma_addr_t dma_args, dma_addrs, dma_ptr;
+ 	int ret;
+ 
+-	args = dma_alloc_coherent(dev, sizeof(*args) + sizeof(*addrs), &dma_args, GFP_DMA);
++	args = dma_alloc_coherent(dev, sizeof(*args) + sizeof(*addrs), &dma_args, GFP_KERNEL);
+ 	if (!args) {
+ 		dev_err(dev, "Error in dma alloc regin: %ld\n", sizeof(*args));
+ 		return -ENOMEM;
+@@ -131,7 +131,7 @@ static int mdt_load_split_segment_dma(int pas_id, unsigned int segment,
+ 	addrs = (void *) args + sizeof(*args);
+ 	dma_addrs = dma_args + sizeof(*args);
+ 
+-	ptr = dma_alloc_coherent(dev, phdr->p_filesz, &dma_ptr, GFP_DMA);
++	ptr = dma_alloc_coherent(dev, phdr->p_filesz, &dma_ptr, GFP_KERNEL);
+ 	if (!ptr) {
+ 		dev_err(dev, "Error in dma alloc ptr: %d\n", phdr->p_filesz);
+ 		return -ENOMEM;
