@@ -23,7 +23,8 @@ Contenido verificado sin hardware: FIT con configuración por defecto `config@mp
 ## 0. Reglas que no se negocian
 
 1. **No escribas nunca** en estas particiones: `0:sbl*`, `0:mibib`, `0:bootconfig*`, `0:qsee*`, `0:devcfg*`, `0:cdt*`, `0:appsbl*`, `0:art`/`0:ART`, `bdata`, `0:training`. Solo se modifican `rootfs` o `rootfs_1`, y solo en la fase 3.
-2. **No uses** `legacy/flash_rd28.py`: pone a 0 los contadores de fallo de arranque (eso puede anular el retorno automático al firmware de stock) y no comprueba qué ranura está activa.
+2. **No uses** `legacy/flash_rd28.py`: pone a 0 los contadores de fallo **al probar una imagen no validada** (eso puede anular el retorno automático al firmware de stock) y no comprueba qué ranura está activa. Poner a 0 los contadores solo procede en la fase 5, cuando la imagen ya arrancó bien en la fase 3.
+6. **Nunca** ejecutes `sysupgrade` desde la imagen initramfs, y mucho menos con `-F`. Arrancada por TFTP, no sabe qué ranura contiene el firmware de stock. A partir de la release r4, el firmware lo rechaza solo.
 3. Haz una copia completa (fase 1) **antes** de cualquier escritura y verifica sus hashes en el PC.
 4. Si es posible, conecta **UART** (115200 8N1, 3,3 V) antes de la fase 2. Sin UART, un fallo de arranque solo se diagnostica por el LED.
 5. La contraseña root del router quedó publicada en el historial público del repositorio. **Cámbiala** (`passwd`) antes de continuar.
@@ -121,8 +122,9 @@ logread | grep -iE "ath11k|caldata|board"
 **Criterios para aprobar la fase 3:**
 - Arranca, hay acceso por SSH o LuCI y `/proc/mtd` muestra las particiones de Xiaomi.
 - Hay Ethernet en al menos un puerto.
-- Aparecen las dos radios (2,4 GHz y 5 GHz) en `iw phy`.
 - Las MAC no son aleatorias.
+
+> **Wi‑Fi: se espera que NO funcione en esta release.** OpenWrt no incluye datos de placa (`board-2.bin`) para el RD28, y no se copiaron los de otro equipo. Lo normal es que en `dmesg` aparezca `ath11k ... failed to fetch board data` / `board-2.bin`. Eso **no** reprueba la fase 3; entrega ese `dmesg` y los archivos `bdwlan*`/`board*` del firmware de stock (sección 2). Con ellos se generará `board-2.bin` con la variante `Xiaomi-RD28` en la siguiente release.
 
 Si algo falla, entrega `dmesg` y `logread` completos.
 
@@ -134,7 +136,8 @@ Si algo falla, entrega `dmesg` y `logread` completos.
 - [ ] Cortafuegos: la WAN rechaza conexiones entrantes; redirección de un puerto de prueba
 - [ ] WireGuard: crear una interfaz `wg0` en LuCI y conectar un cliente
 - [ ] Wi-Fi 2,4 GHz y 5 GHz: activar, conectar un cliente y medir la velocidad
-- [ ] `iw reg get` muestra `country BO`; el canal 149, y si es posible el 157, 161 y 165, se activa con HE80/HE20
+- [ ] (Cuando exista `board-2.bin`) `iw reg get` muestra `country BO`; el canal 149, y si es posible el 157, 161 y 165, se activa con HE80/HE20. Si `iw reg get` muestra un dominio fijado por la calibración (p. ej. `CN`) en lugar de `BO`, avisa: se corrige añadiendo `ath11k_remove_regdomain` en la extracción de caldata
+- [ ] **Persistencia de la ranura:** tras la instalación permanente, reinicia 5 veces con `reboot` y apaga y enciende 3 veces. Anota cada vez `cat /proc/cmdline` (`ubi.mtd=`) y `nvram`/`fw_printenv` si está disponible. Si en algún momento vuelve el firmware de stock, el U-Boot de Xiaomi está contando arranques fallidos (OpenWrt todavía no marca `flag_boot_success`): entrega los valores de `flag_*` antes y después
 - [ ] Persistencia (solo en la instalación permanente): cambiar la contraseña, reiniciar y comprobar que se mantiene
 - [ ] `opkg update` / `apk update` y la instalación de un paquete adicional
 
