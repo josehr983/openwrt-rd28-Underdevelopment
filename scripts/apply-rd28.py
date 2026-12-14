@@ -161,4 +161,16 @@ insert_after(plat,
     "\t\t;;\n",
     "xiaomi,rd28)\n\t\t# Conservative")
 
+# Refuse sysupgrade from the RAM-only initramfs: booted over TFTP, its
+# /proc/cmdline may name the stock slot (or none), so the slot choice above
+# could overwrite the stock firmware.
+insert_after(plat,
+    "platform_check_image() {\n",
+    "\tif [ \"$(board_name)\" = \"xiaomi,rd28\" ] && [ \"$(rootfs_type)\" = \"tmpfs\" ]; then\n"
+    "\t\techo \"RD28: sysupgrade from the initramfs image is disabled (cannot tell which\"\n"
+    "\t\techo \"UBI slot holds the stock firmware). Install factory.ubi from stock firmware.\"\n"
+    "\t\treturn 1\n"
+    "\tfi\n",
+    "RD28: sysupgrade from the initramfs image is disabled")
+
 print("RD28 integration complete.")
