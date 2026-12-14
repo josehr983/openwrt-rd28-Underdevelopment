@@ -4,6 +4,137 @@ Rama: `claude/rd28-mainline` · Base: OpenWrt `main` fijado en `c3911edfb70a827f
 
 Desde r5, el diseño se contrastó con datos reales de una unidad, extraídos por Qwen en solo lectura el 13/12/2026: el DTB en ejecución, el U-Boot, su entorno, ART, el volumen kernel y los BDF de stock. Los volcados **no** se publican; en el repositorio solo están los dos BDF genéricos (`firmware/xiaomi_rd28/`).
 
+## R10. Candidato a firmware definitivo (mainline)
+
+Fuentes:
+- el informe de Qwen `D-comparison-r10.md` y sus registros en bruto (`D-*-measure.txt`);
+- el volcado `page_owner` de 5 minutos (`D-po-5min`);
+- el código fuente de ath11k (backports 7.2 + parches), de `kernel/dma` y de `fs/ubifs` de 6.18.67.
+
+Etiquetas: **[medido]** = dato del equipo; **[código]** = verificado leyendo el código; **[hipótesis]** = pendiente de medir.
+
+### R10.1 Lectura independiente de la tabla D de Qwen
+
+- **Una sola muestra por variante, en reposo, a los ~135 s y sin clientes.** El ruido entre muestras es de unos 8 MB:
+  - `tz4m` reserva 511 páginas más (2 MiB) **[medido]**, pero su MemAvailable sale 7–8 MB más baja;
+  - `base` con 16384 da 29,2 MB en `D-minfree-ab` y las variantes neutras 37–39 MB.
+  - Por tanto, las diferencias de `rxfix`, `monlazy` y `fwmode2` (±2 MB) **no son significativas**.
+- **Lo único con mecanismo del tamaño correcto: los pools DMA [medido].**
+  - Sin 0828 (`rxfix`, `monlazy`, `fwmode2`, `tz4m`), `pool_size_dma` sube de 2 a **4 MiB** al cargar el Wi‑Fi.
+  - Con 0828 (`cpool2m`) se queda en **2 MiB**.
+  - Con 0828 + 512K (`cpool512k`), los tres pools se quedan en **512 KiB** con las radios y los AP activos, sin errores DMA.
+  - Ahorro: 8 MiB → 1,5 MiB. Encaja con los +6 MB de `cpool512k`.
+- **`tz4m`:** coste real 2 MiB, no 7–8. No hay evidencia de que TrustZone use la parte que OpenWrt deja libre (sin corrupciones en r7–r9). Se descarta.
+- **`rxfix` contra la caída de MemAvailable:** es **[hipótesis]**. R9.2 mostró que la mayor parte de esa caída era la reserva de `min_free_kbytes`. `rxfix` entra por **corrección**: dos fugas de búfer, DMA, límites y seguridad 4‑addr.
+
+### R10.2 Decisiones de r10
+
+| Cambio | Decisión | Base |
+|---|---|---|
+| RX fixes v4 (11) | **Integrado** | Corrección; la cadena aplica entera sobre lowmem **[código]**; arranque OK en r9 **[medido]** |
+| 0828 (cargador Q6 con `GFP_KERNEL`) | **Integrado** | `pool_size_dma` 2 MiB con 0828 frente a 4 sin él **[medido]** |
+| `coherent_pool=512K` | **Integrado** | Pools planos a 512 KiB **[medido]**. Los pools se duplican solos si bajan de su tamaño base (`atomic_pool_work_fn`) **[código]**. Ninguna asignación coherente atómica en ath11k **[código]**. Queda la prueba con tráfico (HANDOFF) |
+| Monitor diferido | **Integrado** | Sin incompatibilidades (aplica tras `rxfix`) **[código]**; ahorro esperado < 1 MB **[hipótesis]** |
+| Lock CE de AHB (nuevo, portado) | **Integrado** | Corrige una carrera al repartir los CE de la radio IPQ5018 entre CPU. La QCN6122 usa `enable_irq`/`disable_irq`, sin registro compartido **[código]** |
+| Modo de memoria 2 del firmware | **No**; se queda el modo 1 | IPQ5018 y QCN6122 tienen `fixed_mem_region = true`: el firmware usa la región reservada y el modo no cambia la RAM de Linux **[código]**, como confirma la medida plana **[medido]**. `coldboot_cal` ya está desactivado en ambos, así que el parche 903 en modo 2 solo reduce recursos internos del firmware. El modo 1 es el más validado (r7–r9) |
+| `tz4m` | **No** | Coste de 2 MiB sin necesidad demostrada |
+| `pageowner` | **No** (solo diagnóstico) | Cuesta unos 4,8 MiB solo en el registro de pilas **[medido]** |
+| Reparto de IRQ (`irq_split`) | Disponible, **desactivado** por defecto | Bajo tráfico la CPU0 estaba un 80 % ociosa **[medido]**: aquel test no estaba limitado por CPU. Queda como A/B |
+| `min_free_kbytes` | 16384 por defecto; 8192/4096/2048 seleccionables con reversión automática | Un fallo real de recarga RX deja "page allocation failure" en el log (`dev_alloc_skb` = `GFP_ATOMIC` sin `__GFP_NOWARN`) **[código]**. Solo cuentan los fallos posteriores al cambio |
+
+### R10.3 Dónde está la RAM (volcado `page_owner` a los 5 min, variante `pageowner`, pool de 2M) **[medido]**
+
+Hay 135,6 MB en páginas asignadas rastreadas. Las partidas principales:
+
+| Partida | MB | Comentario |
+|---|---|---|
+| Caché de páginas de squashfs (readahead) | ~30 | Recuperable; cuenta en MemAvailable |
+| Búferes RX de los Copy Engines de ath11k (`ath11k_ce_rx_post_buf`, CE1/CE2/CE5) + cabeceras `sk_buff` | ~17,6 | Esperable por tamaño de anillo: ~6 MB (1056 entradas por radio × 2). El exceso apunta a retención de páginas page_frag de 32 KiB **[hipótesis]**. CE5 es pktlog (512 entradas por radio) |
+| Descriptores de enlace DP (`ath11k_dp_link_desc_setup`) | 10,2 | `dma_alloc_coherent` |
+| Pools DMA atómicos | 8 | → 1,5 con r10 |
+| Búferes del anillo de estado del monitor | ~6,2 | Por el mismo motivo que los CE **[hipótesis]** |
+| Anillo de recarga RX (refill) | 6,1 | Perfil lowmem |
+| Registro de pilas de `page_owner` | 4,8 | Solo en esa variante |
+| Compresor zstd de UBIFS | **4** | `ubifs_compressors_init` reserva dos streams de 2 MiB al arrancar **[código]** |
+| Módulos (vmalloc) | 3,8 | |
+| JIT de BPF | 2 | Un pack de 2 MiB al compilar el primer filtro |
+| Anillos RX de stmmac (page_pool) | 2 | Ethernet |
+
+**Candidatos para r10.1** (no entran en r10, que ya compila; se decidirán con el volcado de 1 h):
+
+1. **Quitar zstd de UBIFS: −4 MB [código].**
+   - Riesgo: en 6.18 UBIFS **elige zstd por defecto** al formatear (`get_default_compressor`), así que el overlay de r9/r10 está en zstd.
+   - Pasar a un kernel sin zstd exige `sysupgrade -n`. Conservando la configuración, el overlay no montaría: arranca con overlay en RAM y se recupera con `firstboot`.
+2. **Quitar USB/ext4:** `kmod-usb3`, `dwc3`, `e2fsprogs`, `kmod-fs-ext4` y `losetup`.
+   - El DT de stock tiene `usb3@8A00000` **disabled**: el RD28 no tiene USB **[medido en el DT]**.
+   - Ahorra unos 0,7 MB de módulos (ext4 444 KiB, xhci 140, jbd2 72, dwc3 52) y flash.
+3. **Reducir CE5 (pktlog, 512 entradas por radio)** si no se usa pktlog. Hay precedente en el perfil 256M de NSS‑EDMA, pero no se ha medido aquí.
+4. **JIT de BPF** (`net.core.bpf_jit_enable=0`): −2 MB si ningún filtro necesita velocidad **[hipótesis]**.
+
+### R10.4 Parches upstream revisados (lore, desde noviembre de 2026)
+
+- **Integrados:** RX fixes v4, monitor diferido y lock CE de AHB.
+- **Descartado:** "invalidate the REO queue SSN" (solo afecta a malla 802.11s).
+- **Para después de r10** (grandes, sin fusionar, sin medir aquí):
+  - serie RX v2 (page_pool);
+  - TSO/scatter-gather en TX con encapsulación Ethernet (v3, 9 parches);
+  - AQL/airtime fairness (v7, 10 parches);
+  - "merge the TCP segments in the REO reap".
+  - Son los candidatos de rendimiento para acercarse a 800 Mbps, pero cada uno exige su propia medida.
+
+### R10.5 Ambos núcleos: IRQ, RPS y afinidad
+
+- **[medido]** Todas las IRQ caen en la CPU0, porque el GIC entrega a la primera CPU de la máscara. eth0/eth1 ya tienen RPS hacia la CPU1; las interfaces Wi‑Fi no.
+- **Opciones, de menor a mayor riesgo:**
+  1. `rd28-irqaffinity split`: los IRQ de la QCN6122 (5 GHz) a la CPU1. Seguro respecto al lock CE **[código]**.
+  2. RPS en `phy*-ap0`.
+  3. Repartir los CE de la radio IPQ5018: solo con el lock CE, ya incluido en r10.
+- **Matiz:** eth1 ya hace RPS hacia la CPU1, así que mover allí el 5 GHz puede **apilar** carga en la CPU1. Por eso es una A/B y no un valor por defecto.
+
+### R10.6 Throughput bajo, independientemente del iperf3 del iPhone
+
+**[medido]** En la descarga medida, la CPU0 estaba al 18,8 % de softirq y un 80,8 % ociosa: **el límite no era la CPU**. Candidatos por orden de verificación:
+
+1. **El cliente y la herramienta:** iperf3 en iOS es poco fiable, como el propio Qwen observó.
+2. **Enlace radio real durante la prueba:** `iw dev phy1-ap0 station dump` (tx/rx bitrate, MCS, NSS, reintentos y señal) mientras corre iperf3 con un portátil.
+3. **Potencia y regulación:** canal 157 HE80 a 26 dBm (BO); comparar con stock en el mismo canal.
+4. **Agregación:** A-MPDU/A-MSDU (`station dump`, `iw … get txq`).
+5. **Ruta por cable:** `ethtool -S eth1` (errores en el enlace de 2,5G al switch) y pausa/flow control.
+6. **CPU** solo cuando las anteriores estén descartadas.
+
+### R10.7 Tailscale: RAM y almacenamiento
+
+- **Almacenamiento [medido]:**
+  - `rootfs_1` = 30 MiB (kernel, rootfs y `rootfs_data` en el mismo UBI). La imagen r9 ocupa 15,5 MB, así que el overlay libre ronda 12–13 MB (estimación, falta `df` en el equipo).
+  - La partición `overlay` de 57,5 MiB es de stock y **no** se usa.
+  - El paquete del feed (1.106.4) compila `tailscale`/`tailscaled` combinados con `ts_include_cli` y diez `ts_omit_*`. Su tamaño en arm64 **no está medido**.
+- **Vías para que quepa:**
+  1. Incluirlo en el squashfs (xz comprime más que el overlay).
+  2. Más `ts_omit_*` (p. ej. SSH, Taildrop y Funnel, si no se usan).
+  3. Quitar USB/ext4 (R10.3).
+  4. Instalarlo en RAM solo para probar.
+- **RAM [hipótesis]:**
+  - El RSS de `tailscaled` no está medido en este equipo.
+  - `GOMEMLIMIT` (p. ej. 20 MiB) y `GOGC` bajo en el init limitan el heap de Go.
+  - Con r10, el margen en reposo es de MemAvailable ≈ 37–43 MB con `min_free` 16384, o más si se valida un valor menor.
+- **Propuesta:** compilar el paquete aparte en r10.1, medir el tamaño, instalar en RAM y medir el RSS con `rd28-memsnap`. Integrarlo solo si queda margen.
+
+### R10.8 Funciones que conserva r10
+
+- **Red:** 4 bocas (`lan1` = boca 1 junto a RESET … `lan4`), todas LAN por defecto.
+  - WAN DHCP o PPPoE con `rd28-wan set lanN dhcp|pppoe` o en LuCI (`luci-proto-ppp`, `ppp-mod-pppoe`).
+- **Wi‑Fi:** Wi‑Fi 6 en las dos bandas con WPA2/WPA3 `sae-mixed` (`wpad-basic-mbedtls`).
+- **Administración:**
+  - LuCI en español por **HTTPS** (`luci-ssl`, redirección desde HTTP).
+  - SSH solo en la LAN; aviso al entrar si root no tiene contraseña. No se fija ninguna contraseña en la imagen.
+- **Servicios:** WoL (`etherwake` + `luci-app-wol`) y TUN (`kmod-tun`).
+- **Protecciones de arranque:**
+  - carga tardía de ath11k con cerrojo (`rd28-wifi`);
+  - pstore;
+  - protección de ranura en `sysupgrade`;
+  - `rd28-bootcheck`.
+- **Stock:** la ranura stock (`rootfs`, mtd18) no se toca nunca.
+
 ## R9. Diagnóstico en vivo de r7 y corrección del mapa de puertos
 
 El 14/12/2026 se diagnosticó por SSH un RD28 con r7‑`lowmem` (initramfs, 3 h encendido, dos AP activos y **0 clientes**).
