@@ -5,6 +5,21 @@
 
 > **Estado:** las imágenes **compilan**, pero **ninguna se ha probado en hardware**. Una compilación correcta no demuestra que el firmware sea compatible. Sigue las fases **en orden** y no pases a la siguiente si la anterior no se cumple. Ante cualquier duda, **detente y entrega los datos**.
 
+## Release a probar: `rd28-20261214-r3`
+
+https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/tag/rd28-20261214-r3
+
+| Archivo | Uso | SHA256 |
+|---|---|---|
+| `openwrt-qualcommax-ipq50xx-xiaomi_rd28-initramfs-uImage.itb` | Arranque en RAM por TFTP (fase 3, opción A) | `43bfc301bc49f2c0ff3c8380d33c0e156fce690ee421ebebcd66a8a8a52e000b` |
+| `openwrt-qualcommax-ipq50xx-xiaomi_rd28-initramfs-factory.ubi` | initramfs en la ranura inactiva (fase 3, opción B) | `e278d705cbbd78041fabc8112e43dd39ce5b9f586d0bad152f45c483125b361f` |
+| `openwrt-qualcommax-ipq50xx-xiaomi_rd28-squashfs-factory.ubi` | Instalación permanente (fase 5) | `04fd55afa3aa895d6fe9a3ed75d8688cd784594c61931f7d40e0d16553749aef` |
+| `openwrt-qualcommax-ipq50xx-xiaomi_rd28-squashfs-sysupgrade.bin` | Actualizar desde OpenWrt ya instalado | `5839b8529987e6b0e7166ee4fdd7b0146b27e663bb6c50a9cac8da54a38c65b1` |
+
+OpenWrt `c3911edfb70a827f6bd136573628031ef2217b5d` (kernel 6.18.67) · feeds packages `2cdd21341ffaff7d5c3f77776962ab0100c2267f`, luci `87d7143d757972ffe29e266bb2f84a26cec22b51`. Workflow run 49180986707.
+
+Contenido verificado sin hardware: FIT con configuración por defecto `config@mp03.3`, DTB `xiaomi,rd28`, sysupgrade con `BOARD=xiaomi_rd28`, cabecera `UBI#` en los dos `.ubi`.
+
 ## 0. Reglas que no se negocian
 
 1. **No escribas nunca** en estas particiones: `0:sbl*`, `0:mibib`, `0:bootconfig*`, `0:qsee*`, `0:devcfg*`, `0:cdt*`, `0:appsbl*`, `0:art`/`0:ART`, `bdata`, `0:training`. Solo se modifican `rootfs` o `rootfs_1`, y solo en la fase 3.
