@@ -4,6 +4,74 @@ Rama: `claude/rd28-mainline` · Base: OpenWrt `main` fijado en `c3911edfb70a827f
 
 Desde r5, el diseño se contrastó con datos reales de una unidad, extraídos por Qwen en solo lectura el 13/12/2026: el DTB en ejecución, el U-Boot, su entorno, ART, el volumen kernel y los BDF de stock. Los volcados **no** se publican; en el repositorio solo están los dos BDF genéricos (`firmware/xiaomi_rd28/`).
 
+## 0. r6 — resultados de la prueba física de r5 y correcciones
+
+La prueba física de r5 (Qwen, 14/12) confirmó:
+- arranque desde `rootfs_1`;
+- Ethernet completo: GE PHY + YT9215, 5 puertos `lanX`;
+- SSH y LuCI;
+- MAC propias;
+- `authenticate=0` (sin arranque seguro).
+
+El Wi‑Fi falló con `err_smem_ver.2.1` / `ANTENNACHAIN_AXIS_Z`: los BDF de stock son de layout WLAN.HK 2.5 y el firmware de OpenWrt es 2.7.0.1.
+
+### 0.1 Conversión BDF 2.5 → 2.7 (reproducible y verificada offline)
+
+- **Fuente de la regla:** el firmware de stock del RD03v2 (`miwifi_rd03v2_firmware_31bf9_2.0.28.bin`, MD5 `8ea9ec71…31bf9`, descargado de la CDN de Xiaomi y no redistribuido). Contiene los BDF 2.5 originales con los hashes que fijó ADCDS (`8b7ceace…`, `c4dd29d7…`).
+- **Prueba:** `scripts/verify-bdf-lift.py` reproduce **byte a byte** los dos archivos publicados del RD03v2 (PR #161 / PR #6: IPQ5018 `972514d1…`, QCN6122 `5da47b0e…`) con cuatro reglas:
+
+| Regla | Qué hace | En el RD03v2 | En el RD28 |
+|---|---|---|---|
+| R1 | byte de esquema 0x45c: 03 → 00 | sí | sí |
+| R2 | checksum u16 en 0x0A tal que la XOR de todas las palabras LE = 0xFFFF | sí | sí (rutina validada en los 39 BDF de OpenWrt que cumplen el invariante) |
+| R3 | filas de potencia HE de 5 GHz: 12 → 14 columnas repitiendo la 12.ª | 84 filas | **0 filas**: el BDF del RD28 ya trae las 14 columnas rellenas |
+| R4 | tablas de sub-banda de 5 GHz (0x2714, 0x2760) | **copiadas del BDF del CMCC MR3000D-CI** | **no aplicada**: no se usan datos de otro equipo |
+
+- **Resultado para el RD28:**
+  - IPQ5018: `0ef11b0e…` (solo cambian 0x0A y 0x45c).
+  - QCN6122 c1: `3555afa9…` (solo 0x0A y 0x45c; ningún valor de calibración ni de potencia alterado).
+  - QCN6122 c2: `228653a8…` (c1 + 14 huecos de la tabla de 0x2760 rellenados con el valor RD28 de su izquierda; máximo por fila sin cambios, 0x37).
+- El CI comprueba que todos los BDF de la imagen tienen esquema 00 y checksum válido, y que coinciden con los generados.
+- **Riesgo residual:** que c1 no baste, si el firmware exige la tabla 0x2760 completa. Para eso está c2 (`rd28-bdf c2`). Si ambos fallan, el `dmesg` dirá qué radio aborta.
+
+### 0.2 Selector de ranura del U-Boot (corregido)
+
+- `flag_last_success` = `os_idx` elige la ranura (0 = `rootfs`, 1 = `rootfs_1`).
+- U-Boot reescribe `flag_boot_rootfs` con la ranura que arrancó.
+- El `/etc/init.d/boot_check` de stock (extraído del volumen `ubi_rootfs` de la copia de seguridad de la ranura A) marca cada arranque correcto con `flag_boot_success=1`, `flag_try_sys{1,2}_failed=0` y `flag_last_success=flag_boot_rootfs`.
+- r6 incorpora `rd28-bootcheck`, que hace lo mismo y además:
+  - solo fija `flag_last_success` en un sistema instalado (raíz overlay);
+  - solo lo hace si coincide con `ubi.mtd=` de `/proc/cmdline`;
+  - escribe solo lo que difiere.
+
+### 0.3 Arranque permanente y UBI
+
+- **H5 (volumen `ubi_rootfs` frente a `rootfs`) no es un problema:**
+  - U-Boot pasa `root=mtd:ubi_rootfs`, pero el DTS añade después `root=/dev/ubiblock0_1`, y en el kernel gana el último `root=`.
+  - El parche de OpenWrt `491-ubi-auto-create-ubiblock-device-for-rootfs` crea `ubiblock0_1` para el volumen `rootfs` (con `CONFIG_MTD_ROOTFS_ROOT_DEV=y`).
+  - El parche 420 (raíz en la MTD llamada `rootfs`, que es la ranura de stock) solo actúa si no hay `root=`, y siempre lo hay.
+- **Disposición:** `squashfs-factory.ubi` / sysupgrade crean `kernel` (0), `rootfs` (1) y `rootfs_data` (2). Ocupan 123 de los 240 PEB de la ranura de 30 MiB. U-Boot lee el volumen `kernel` (ya demostrado con r5).
+- **Compatibilidad de escritura:**
+  - `CONFIG_MTD_UBI_FASTMAP` está desactivado, así que U-Boot no encuentra estructuras que no conozca.
+  - El driver QPIC SPI-NAND de mainline leyó en r5 ART, SMEM y UBI escritos por stock con ECC 4 bits / OOB 64, lo que indica que el formato de ECC coincide.
+  - La primera escritura desde Linux 6.18 (sysupgrade) es la prueba que falta; por eso stock queda intacto en `rootfs`.
+- **sysupgrade:** se permite también desde el initramfs pivotado (método de ADCDS), pero solo hacia una ranura adjunta que no contenga `ubi_rootfs`. El caso RD28 ya no borra volúmenes de stock.
+
+### 0.4 smallbuffers con 256 MB
+
+- **Memoria medida en r5 (initramfs, radios caídas):** 183 MB totales y 68 MB disponibles. El initramfs ocupa unos 15–25 MB de RAM que se liberan en la instalación permanente.
+- **OpenWrt mainline no tiene `ath11k-smallbuffers`**; solo existe para ath10k, y el PR #21495 no se integró. Añadir un parche propio de tamaños de anillos DMA en la misma release que el cambio de BDF mezclaría dos variables.
+- **Decisión r6:**
+  - se mantiene el modo de memoria del firmware 1 (el estándar de OpenWrt para menos de 1 GB);
+  - se mide la memoria con las dos radios levantadas (HANDOFF 2.2);
+  - umbral de acción para r7: `MemAvailable` < 25 MB u OOM → modo de memoria 2 (precedente: mercusys mr80x‑v2), zram y, si hace falta, reducción de anillos.
+
+### 0.5 IP por defecto
+
+`CONFIG_TARGET_PREINIT_IP=192.168.50.1` con `TARGET_DEFAULT_LAN_IP_FROM_PREINIT`:
+- fija la LAN en una configuración nueva (`/etc/board.d/99-lan-ip`) y el failsafe;
+- no sobrescribe una IP que el usuario haya cambiado y conserve en un sysupgrade.
+
 ## 1. Hallazgos sobre el hardware (dato de stock → decisión)
 
 | Tema | Dato real del RD28 | Decisión en r5 |
@@ -45,9 +113,9 @@ Leyenda: ✅ resuelto con datos reales · ⚠️ compilado, pendiente de prueba 
 | Función | Estado | Notas |
 |---|---|---|
 | Arranque | ⚠️ | FIT, configuración y salto a 64 bits confirmados; **arranque seguro sin verificar** (el U-Boot tiene `do_boot_signedimg` / `is_sec_boot_enabled`) |
-| WAN `eth0` | ⚠️ | GE PHY interno, igual que otras placas IPQ5018 de mainline |
-| LAN `lan1`–`lan5` | ⚠️ | Depende de que `yt921x` detecte el chip en 0x1D y del reloj uniphy a 50 MHz; no se sabe qué puertos llegan a jacks |
-| Wi‑Fi 2,4 / 5 GHz | ⚠️ | BDF y calibración resueltos; falta prueba física |
+| WAN `eth0` | ✅ (r5) | GE PHY interno, enlace verificado |
+| LAN `lan1`–`lan5` | ✅ (r5) | YT9215 detectado; enlaces de 1 Gbit/s y 100 Mbit/s verificados; mapa de jacks pendiente |
+| Wi‑Fi 2,4 / 5 GHz | ⚠️ (r6) | r5 falló por BDF 2.5; r6 trae BDF 2.7 convertidos del RD28 (sección 0.1) |
 | Calibraciones originales | ✅ | Se leen de ART en el router; nunca se publican |
 | MAC propias | ✅ | Desde ART, con respaldo en el entorno de U-Boot |
 | LuCI (es), DHCP/DNS, firewall4, redirección de puertos | ✅ | |

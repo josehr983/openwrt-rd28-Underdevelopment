@@ -1,0 +1,52 @@
+#!/bin/sh /etc/rc.common
+# Xiaomi RD28: tell the stock U-Boot that this slot booted successfully.
+#
+# Mirrors set_setup_flag() of the stock /etc/init.d/boot_check (START=99):
+# U-Boot picks the slot from flag_last_success and records the slot it
+# actually booted in flag_boot_rootfs; stock userspace then marks the boot
+# good. Without this, U-Boot may count the OpenWrt boots as failed and fall
+# back to the other slot. Writes only when a value differs (single-copy env).
+
+START=99
+
+boot() {
+	start
+}
+
+start() {
+	. /lib/functions.sh
+	[ "$(board_name)" = "xiaomi,rd28" ] || return 0
+	command -v fw_printenv >/dev/null 2>&1 || return 0
+	fw_printenv -n flag_boot_success >/dev/null 2>&1 || {
+		logger -t rd28-bootcheck "U-Boot env not readable, nothing written"
+		return 0
+	}
+
+	local script=/tmp/rd28-bootcheck.env
+	local booted last cmdslot rootfs_type
+	: > "$script"
+
+	[ "$(fw_printenv -n flag_boot_success)" = "1" ] || echo "flag_boot_success 1" >> "$script"
+	[ "$(fw_printenv -n flag_try_sys1_failed)" = "0" ] || echo "flag_try_sys1_failed 0" >> "$script"
+	[ "$(fw_printenv -n flag_try_sys2_failed)" = "0" ] || echo "flag_try_sys2_failed 0" >> "$script"
+
+	# Only an installed system (overlay root) pins its slot as last_success,
+	# and only when U-Boot's record agrees with the slot in the kernel cmdline.
+	rootfs_type=$(awk '$2=="/"{t=$3} END{print t}' /proc/mounts)
+	booted=$(fw_printenv -n flag_boot_rootfs 2>/dev/null)
+	last=$(fw_printenv -n flag_last_success 2>/dev/null)
+	cmdslot=0
+	grep -q 'ubi.mtd=rootfs_1' /proc/cmdline && cmdslot=1
+	if [ "$rootfs_type" = "overlay" ] && [ "$booted" = "$cmdslot" ] && [ "$booted" != "$last" ]; then
+		echo "flag_last_success $booted" >> "$script"
+	fi
+
+	if [ -s "$script" ]; then
+		if fw_setenv -s "$script"; then
+			logger -t rd28-bootcheck "boot marked good: $(tr '\n' ' ' < "$script")"
+		else
+			logger -t rd28-bootcheck "fw_setenv failed"
+		fi
+	fi
+	rm -f "$script"
+}

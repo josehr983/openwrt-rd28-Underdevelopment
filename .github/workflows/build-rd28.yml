@@ -108,7 +108,8 @@ jobs:
           # ath11k board data (generic stock BDFs -> board-2.bin, variant Xiaomi-RD28)
           python3 scripts/make-board2.py firmware/xiaomi_rd28 openwrt/files | tee logs/board2.txt
           sha256sum openwrt/files/lib/firmware/ath11k/*/hw1.0/board*.bin > logs/board2.sha256
-          chmod +x openwrt/files/etc/uci-defaults/* openwrt/files/etc/hotplug.d/ieee80211/*
+          chmod +x openwrt/files/etc/uci-defaults/* openwrt/files/etc/hotplug.d/ieee80211/* \
+                   openwrt/files/etc/init.d/* openwrt/files/usr/sbin/*
           git -C openwrt diff --stat
           git -C openwrt diff > logs/openwrt-rd28.diff
           git -C openwrt status --short > logs/openwrt-status.txt
@@ -123,9 +124,11 @@ jobs:
           fi
           for sym in CONFIG_TARGET_qualcommax_ipq50xx_DEVICE_xiaomi_rd28 CONFIG_TARGET_ROOTFS_INITRAMFS \
                      CONFIG_PACKAGE_luci CONFIG_PACKAGE_kmod-ath11k-ahb CONFIG_PACKAGE_ath11k-firmware-ipq5018-qcn6122 \
-                     CONFIG_PACKAGE_kmod-wireguard CONFIG_PACKAGE_luci-proto-wireguard CONFIG_PACKAGE_luci-i18n-base-es; do
+                     CONFIG_PACKAGE_kmod-wireguard CONFIG_PACKAGE_luci-proto-wireguard CONFIG_PACKAGE_luci-i18n-base-es \
+                     CONFIG_TARGET_DEFAULT_LAN_IP_FROM_PREINIT CONFIG_PACKAGE_uboot-envtools; do
             grep -qx "${sym}=y" .config || { echo "::error::$sym is not selected after defconfig"; exit 1; }
           done
+          grep -qx 'CONFIG_TARGET_PREINIT_IP="192.168.50.1"' .config || { echo "::error::preinit/LAN IP not 192.168.50.1"; exit 1; }
           ./scripts/diffconfig.sh > "$GITHUB_WORKSPACE/logs/final.diffconfig"
           cp .config "$GITHUB_WORKSPACE/logs/final.config"
           echo "CONFIG_HASH=$(sha256sum .config | cut -c1-16)" >> "$GITHUB_ENV"
@@ -232,12 +235,14 @@ jobs:
           tar -xf "$TARGET_DIR"/*-"$DEVICE"-squashfs-sysupgrade.bin -C /tmp/su
           # Extract only what is checked; tolerate unsquashfs warnings, the file checks below decide
           unsquashfs -q -n -d /tmp/su/root-x /tmp/su/sysupgrade-"$DEVICE"/root \
-            lib/firmware/ath11k etc/board.d lib/upgrade etc/uci-defaults etc/hotplug.d >/dev/null 2>&1 || true
+            lib/firmware/ath11k etc/board.d lib/upgrade etc/uci-defaults etc/hotplug.d \
+            etc/init.d usr/sbin usr/share/rd28-bdf lib/preinit >/dev/null 2>&1 || true
           RX=/tmp/su/root-x
           ( cd "$RX" && sha256sum lib/firmware/ath11k/*/hw1.0/board*.bin ) | tee "$GITHUB_WORKSPACE/logs/image-board2.sha256"
           ( cd "$GITHUB_WORKSPACE/openwrt/files" && sha256sum lib/firmware/ath11k/*/hw1.0/board*.bin ) > /tmp/expected-board2
           diff /tmp/expected-board2 "$GITHUB_WORKSPACE/logs/image-board2.sha256" || { echo "::error::board-2.bin in image differs from generated one"; exit 1; }
-          for f in etc/uci-defaults/90-rd28-bolivia etc/hotplug.d/ieee80211/90-rd28-country; do
+          for f in etc/uci-defaults/90-rd28-bolivia etc/hotplug.d/ieee80211/90-rd28-country \
+                   etc/init.d/rd28-bootcheck usr/sbin/rd28-bdf; do
             [ -e "$RX/$f" ] || [ -e "$RX/rom/$f" ] || { echo "::error::$f missing from rootfs"; exit 1; }
           done
           grep -q "xiaomi,rd28" "$RX/etc/board.d/02_network" || { echo "::error::02_network lacks RD28"; exit 1; }
@@ -247,6 +252,33 @@ jobs:
           # Check the objects, not symbol names (OpenWrt renamed the symbol once already)
           [ -f "$KDIR/drivers/net/dsa/yt921x.o" ] || { echo "::error::YT92xx switch driver not built into the kernel"; exit 1; }
           [ -f "$KDIR/net/dsa/tag_yt921x.o" ] || { echo "::error::YT921x tag driver not built"; exit 1; }
+          grep -q "192.168.50.1" "$RX/etc/board.d/99-lan-ip" || { echo "::error::default LAN IP not set"; exit 1; }
+          grep -qE '^pi_ip="?192\.168\.50\.1"?$' "$RX/lib/preinit/00_preinit.conf" || { echo "::error::failsafe IP not set"; exit 1; }
+          grep -q "RD28: cannot verify target slot" "$RX/lib/upgrade/platform.sh" || { echo "::error::slot guard missing"; exit 1; }
+          if grep -q "remove_oem_ubi_volume ubi_rootfs" "$RX/lib/upgrade/platform.sh" && \
+             sed -n '/xiaomi,rd28)/,/;;/p' "$RX/lib/upgrade/platform.sh" | grep -q remove_oem_ubi_volume; then
+            echo "::error::RD28 sysupgrade case must not remove stock volumes"; exit 1
+          fi
+          # Every shipped BDF payload must be 2.7-schema with a valid checksum
+          python3 - "$RX" <<'PY'
+          import struct, sys, pathlib
+          root = pathlib.Path(sys.argv[1]); n = 0
+          for f in sorted(root.glob("**/board*.bin")):
+              b = f.read_bytes()
+              if b.startswith(b"QCA-ATH11K-BOARD"):
+                  p = 20; t, l = struct.unpack_from("<II", b, p); d = b[p+8:p+8+l]; q = 0
+                  while q < len(d):
+                      st, sl = struct.unpack_from("<II", d, q)
+                      if st == 1: b = d[q+8:q+8+sl]; break
+                      q = (q + 8 + sl + 3) & ~3
+              x = 0
+              for (w,) in struct.iter_unpack("<H", b): x ^= w
+              ok = len(b) == 131072 and b[0x45c] == 0 and x == 0xffff
+              print(("OK  " if ok else "BAD ") + str(f.relative_to(root)))
+              n += 1
+              if not ok: sys.exit(1)
+          if n < 8: sys.exit(f"expected 8 board files, found {n}")
+          PY
           echo "Image content checks OK"
 
       - name: Collect images, checksums and build info
@@ -292,7 +324,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="rd28-$(date -u +%Y%m%d)-r${{ github.run_number }}"
+          TAG="rd28-$(date -u +%Y%m%d)-$(tr -d '[:space:]' < "$GITHUB_WORKSPACE/RELEASE")"
+          if gh release view "$TAG" >/dev/null 2>&1; then TAG="$TAG-b${{ github.run_number }}"; fi
           OWSHORT=$(git -C openwrt rev-parse --short=12 HEAD)
           {
             echo "Xiaomi RD28 (AX3000 NE) - OpenWrt main @ ${OWSHORT} - UNTESTED ON HARDWARE"

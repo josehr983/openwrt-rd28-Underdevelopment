@@ -152,32 +152,42 @@ plat = IPQ50 / "lib/upgrade/platform.sh"
 insert_after(plat,
     "platform_do_upgrade() {\n\tcase \"$(board_name)\" in\n",
     "\txiaomi,rd28)\n"
-    "\t\t# Conservative: rewrite only the UBI slot we booted from. The other\n"
-    "\t\t# slot (stock firmware) stays intact as fallback, and the U-Boot\n"
-    "\t\t# environment is never written from here.\n"
+    "\t\t# Conservative: rewrite only the UBI slot we booted from (the slot\n"
+    "\t\t# platform_check_image verified holds no stock firmware). The other\n"
+    "\t\t# slot stays intact as fallback; the U-Boot env is not written here.\n"
     "\t\tif grep -q 'ubi.mtd=rootfs_1' /proc/cmdline; then\n"
     "\t\t\tCI_UBIPART=\"rootfs_1\"\n"
     "\t\telse\n"
     "\t\t\tCI_UBIPART=\"rootfs\"\n"
     "\t\tfi\n"
-    "\t\tremove_oem_ubi_volume ubi_rootfs\n"
-    "\t\tremove_oem_ubi_volume bt_fw\n"
-    "\t\tremove_oem_ubi_volume wifi_fw\n"
     "\t\tnand_do_upgrade \"$1\"\n"
     "\t\t;;\n",
     "xiaomi,rd28)\n\t\t# Conservative")
 
-# Refuse sysupgrade from the RAM-only initramfs: booted over TFTP, its
-# /proc/cmdline may name the stock slot (or none), so the slot choice above
-# could overwrite the stock firmware.
+# Target-slot guard (replaces r4/r5's blanket initramfs refusal). sysupgrade
+# writes the slot named by ubi.mtd= in /proc/cmdline. Allow it -- also from the
+# RAM image pivoted into the inactive slot -- only if that slot is attached and
+# holds no stock Xiaomi rootfs volume ("ubi_rootfs"). A TFTP-booted initramfs
+# whose cmdline names the stock slot is therefore refused.
 insert_after(plat,
     "platform_check_image() {\n",
-    "\tif [ \"$(board_name)\" = \"xiaomi,rd28\" ] && [ \"$(rootfs_type)\" = \"tmpfs\" ]; then\n"
-    "\t\techo \"RD28: sysupgrade from the initramfs image is disabled (cannot tell which\"\n"
-    "\t\techo \"UBI slot holds the stock firmware). Install factory.ubi from stock firmware.\"\n"
-    "\t\treturn 1\n"
+    "\tif [ \"$(board_name)\" = \"xiaomi,rd28\" ]; then\n"
+    "\t\tlocal rd28_slot=rootfs rd28_mtd rd28_ubi= rd28_d\n"
+    "\t\tgrep -q 'ubi.mtd=rootfs_1' /proc/cmdline && rd28_slot=rootfs_1\n"
+    "\t\trd28_mtd=$(find_mtd_index \"$rd28_slot\")\n"
+    "\t\tfor rd28_d in /sys/class/ubi/ubi[0-9]*; do\n"
+    "\t\t\t[ -f \"$rd28_d/mtd_num\" ] && [ \"$(cat \"$rd28_d/mtd_num\")\" = \"$rd28_mtd\" ] && rd28_ubi=${rd28_d##*/}\n"
+    "\t\tdone\n"
+    "\t\tif [ -z \"$rd28_mtd\" ] || [ -z \"$rd28_ubi\" ]; then\n"
+    "\t\t\techo \"RD28: cannot verify target slot $rd28_slot (not attached); refusing.\"\n"
+    "\t\t\treturn 1\n"
+    "\t\tfi\n"
+    "\t\tif cat /sys/class/ubi/${rd28_ubi}_*/name 2>/dev/null | grep -qx ubi_rootfs; then\n"
+    "\t\t\techo \"RD28: $rd28_slot holds the stock Xiaomi firmware (ubi_rootfs); refusing to overwrite it.\"\n"
+    "\t\t\treturn 1\n"
+    "\t\tfi\n"
     "\tfi\n",
-    "RD28: sysupgrade from the initramfs image is disabled")
+    "RD28: cannot verify target slot")
 
 # --- 6. U-Boot environment (fw_printenv/fw_setenv) --------------------------------
 # Stock RD28: single env copy at 0:APPSBLENV offset 0, size 0x10000 (CRC32

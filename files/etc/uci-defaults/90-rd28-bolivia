@@ -11,12 +11,15 @@ set system.@system[0].timezone='<-04>4'
 commit system
 EOF
 
+# Mark successful boots for the stock U-Boot slot logic (see the script)
+[ -x /etc/init.d/rd28-bootcheck ] && /etc/init.d/rd28-bootcheck enable
+
 # Regulatory domain is applied when the radios appear (see
 # /etc/hotplug.d/ieee80211/90-rd28-country); remember the wish here.
 touch /etc/rd28-country-bo
 
 # Initramfs test image only: the root filesystem is RAM, there is no overlay.
-# Put BOTH Ethernet ports in the LAN bridge (192.168.1.1) so the board is
+# Put ALL Ethernet ports in the LAN bridge (192.168.50.1) so the board is
 # reachable whichever port the tester plugs into. The flashed (squashfs)
 # image keeps the normal LAN/WAN split.
 if [ "$(awk '$2=="/"{t=$3} END{print t}' /proc/mounts)" != "overlay" ]; then

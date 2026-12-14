@@ -1,0 +1,32 @@
+#!/bin/sh
+# Xiaomi RD28: choose the 5 GHz (QCN6122) board-data candidate.
+#   c1 = RD28 stock BDF lifted to 2.7 (schema byte + checksum only)   [default]
+#   c2 = c1 + empty 0x2760 sub-band slots filled from the RD28's own row values
+# Both are generated from the RD28 stock bdwlan.b60; neither contains data from
+# another device. Takes effect after a reboot.
+
+SRC=/usr/share/rd28-bdf
+DST=/lib/firmware/ath11k/QCN6122/hw1.0
+
+current() {
+	for v in c1 c2; do
+		cmp -s "$SRC/qcn6122-$v/board-2.bin" "$DST/board-2.bin" && { echo "$v"; return; }
+	done
+	echo "unknown"
+}
+
+case "$1" in
+c1|c2)
+	cp "$SRC/qcn6122-$1/board-2.bin" "$DST/board-2.bin" &&
+	cp "$SRC/qcn6122-$1/board.bin" "$DST/board.bin" &&
+	sync && echo "QCN6122 board data set to $1; reboot to load it."
+	;;
+status|"")
+	echo "QCN6122 board data: $(current)"
+	sha256sum "$DST/board-2.bin" "$DST/board.bin"
+	;;
+*)
+	echo "usage: $0 [status|c1|c2]" >&2
+	exit 1
+	;;
+esac
