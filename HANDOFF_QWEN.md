@@ -20,9 +20,29 @@
 > - Tu volcado de 1 h mostró +2,2 MB en los búferes CE de 2,4 GHz entre los 5 min y la hora; `rd28-memlog` dirá si sigue creciendo (informe, R10.3b).
 > - **Instala r10.1.** r10 queda publicado como alternativa y r9 `base` como respaldo.
 
-## Release a probar: r10.1 (pendiente)
+## Release a probar: `rd28-20261214-r10.1`
 
-La tabla de r10.1 se completa cuando termine su compilación.
+https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/tag/rd28-20261214-r10.1
+
+Los archivos se llaman `…-r10-…`: `r10` es el nombre de la compilación y `.1` la revisión de la release.
+
+| Archivo | Uso | SHA256 |
+|---|---|---|
+| [`…-r10-squashfs-sysupgrade.bin`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r10.1/openwrt-qualcommax-ipq50xx-xiaomi_rd28-r10-squashfs-sysupgrade.bin) | **Instalación** (paso A, siempre con `-n`) | `0a56fd50e89d522516090be92c7c01cae5253b78e5c36e611ed4bf9d38c10288` |
+| [`…-r10-initramfs-factory.ubi`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r10.1/openwrt-qualcommax-ipq50xx-xiaomi_rd28-r10-initramfs-factory.ubi) | Recuperación desde stock (`ubiformat` de mtd19) | `d84801b3398522bfa6969c89c379550a68d70055110ceaa2c7a118ff17d76d89` |
+| [`…-r10-squashfs-factory.ubi`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r10.1/openwrt-qualcommax-ipq50xx-xiaomi_rd28-r10-squashfs-factory.ubi) | Instalación directa desde stock (`ubiformat`) | `0a1e9cc817970fc830002f23656490a5ca2fb5f2d6f667b8e9c041d4b84227c1` |
+| [`…-r10-initramfs-uImage.itb`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r10.1/openwrt-qualcommax-ipq50xx-xiaomi_rd28-r10-initramfs-uImage.itb) | TFTP con UART | `122c7d572135fe0dd018776d3a460cd62d1838df9b86340bf4138a1bc0d1e423` |
+
+- **Revisiones:** OpenWrt `c3911edf…` (6.18.67); packages `2cdd2134…`; luci `87d7143d…`. Workflow run 49365936131.
+- **Verificado por el CI:**
+  - los cambios `cefix cpool monlazy nozstd pool512k rxfix`, presentes en las fuentes compiladas y en el `.config`;
+  - `coherent_pool=512K` en el DTB;
+  - mapa de puertos r9;
+  - los 8 BDF 2.7 y la protección de ranura;
+  - sin paquetes USB/ext4;
+  - presentes `luci-ssl`, `luci-proto-ppp`, `ppp-mod-pppoe`, `kmod-tun`, `luci-app-wol`, `wpad-basic-mbedtls` y `luci-i18n-base-es`;
+  - `min_free` 16384 por defecto y SSH solo en la LAN.
+- La imagen ocupa 14,6 MB (r9: 15,5 MB).
 
 Alternativa ya publicada, **r10** (`rd28-20261214-r10`, workflow run 49357590099, verificada por el CI):
 
