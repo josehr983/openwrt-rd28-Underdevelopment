@@ -5,18 +5,18 @@
 
 > **Estado:** las imágenes **compilan**, pero **ninguna se ha probado en hardware**. Una compilación correcta no demuestra que el firmware sea compatible. Sigue las fases **en orden** y no pases a la siguiente si la anterior no se cumple. Ante cualquier duda, **detente y entrega los datos**.
 
-## Release a probar: `rd28-20261214-r3`
+## Release a probar: `rd28-20261214-r4`
 
-https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/tag/rd28-20261214-r3
+https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/tag/rd28-20261214-r4
 
 | Archivo | Uso | SHA256 |
 |---|---|---|
-| `openwrt-qualcommax-ipq50xx-xiaomi_rd28-initramfs-uImage.itb` | Arranque en RAM por TFTP (fase 3, opción A) | `43bfc301bc49f2c0ff3c8380d33c0e156fce690ee421ebebcd66a8a8a52e000b` |
-| `openwrt-qualcommax-ipq50xx-xiaomi_rd28-initramfs-factory.ubi` | initramfs en la ranura inactiva (fase 3, opción B) | `e278d705cbbd78041fabc8112e43dd39ce5b9f586d0bad152f45c483125b361f` |
-| `openwrt-qualcommax-ipq50xx-xiaomi_rd28-squashfs-factory.ubi` | Instalación permanente (fase 5) | `04fd55afa3aa895d6fe9a3ed75d8688cd784594c61931f7d40e0d16553749aef` |
-| `openwrt-qualcommax-ipq50xx-xiaomi_rd28-squashfs-sysupgrade.bin` | Actualizar desde OpenWrt ya instalado | `5839b8529987e6b0e7166ee4fdd7b0146b27e663bb6c50a9cac8da54a38c65b1` |
+| `openwrt-qualcommax-ipq50xx-xiaomi_rd28-initramfs-uImage.itb` | Arranque en RAM por TFTP (fase 3, opción A) | `0db309a7e4056724588caf084f7db67b5544d7c47a905f3ecb3155c4d98cb82b` |
+| `openwrt-qualcommax-ipq50xx-xiaomi_rd28-initramfs-factory.ubi` | initramfs en la ranura inactiva (fase 3, opción B) | `9aab4fbbc135ad7beb26823008f31c8b3356586eefea97e152f36e61aa3d5b89` |
+| `openwrt-qualcommax-ipq50xx-xiaomi_rd28-squashfs-factory.ubi` | Instalación permanente (fase 5) | `e6fe7e9a17f00d6a2ca3c60ed3551c754a4f71f16fbbc54d7c8608f8a31952d4` |
+| `openwrt-qualcommax-ipq50xx-xiaomi_rd28-squashfs-sysupgrade.bin` | Actualizar desde OpenWrt ya instalado | `8a5beb19fc4ef1c94dfdc710bbb25151eafa219990dd73bb0e24b24148e6a05d` |
 
-OpenWrt `c3911edfb70a827f6bd136573628031ef2217b5d` (kernel 6.18.67) · feeds packages `2cdd21341ffaff7d5c3f77776962ab0100c2267f`, luci `87d7143d757972ffe29e266bb2f84a26cec22b51`. Workflow run 49180986707.
+OpenWrt `c3911edfb70a827f6bd136573628031ef2217b5d` (kernel 6.18.67) · feeds packages `2cdd21341ffaff7d5c3f77776962ab0100c2267f`, luci `87d7143d757972ffe29e266bb2f84a26cec22b51`. Workflow run 49187846398. (r3 queda obsoleta: no bloquea sysupgrade desde initramfs.)
 
 Contenido verificado sin hardware: FIT con configuración por defecto `config@mp03.3`, DTB `xiaomi,rd28`, sysupgrade con `BOARD=xiaomi_rd28`, cabecera `UBI#` en los dos `.ubi`.
 
@@ -24,10 +24,10 @@ Contenido verificado sin hardware: FIT con configuración por defecto `config@mp
 
 1. **No escribas nunca** en estas particiones: `0:sbl*`, `0:mibib`, `0:bootconfig*`, `0:qsee*`, `0:devcfg*`, `0:cdt*`, `0:appsbl*`, `0:art`/`0:ART`, `bdata`, `0:training`. Solo se modifican `rootfs` o `rootfs_1`, y solo en la fase 3.
 2. **No uses** `legacy/flash_rd28.py`: pone a 0 los contadores de fallo **al probar una imagen no validada** (eso puede anular el retorno automático al firmware de stock) y no comprueba qué ranura está activa. Poner a 0 los contadores solo procede en la fase 5, cuando la imagen ya arrancó bien en la fase 3.
-6. **Nunca** ejecutes `sysupgrade` desde la imagen initramfs, y mucho menos con `-F`. Arrancada por TFTP, no sabe qué ranura contiene el firmware de stock. A partir de la release r4, el firmware lo rechaza solo.
-3. Haz una copia completa (fase 1) **antes** de cualquier escritura y verifica sus hashes en el PC.
-4. Si es posible, conecta **UART** (115200 8N1, 3,3 V) antes de la fase 2. Sin UART, un fallo de arranque solo se diagnostica por el LED.
-5. La contraseña root del router quedó publicada en el historial público del repositorio. **Cámbiala** (`passwd`) antes de continuar.
+3. **Nunca** ejecutes `sysupgrade` desde la imagen initramfs, y mucho menos con `-F`. Arrancada por TFTP, no sabe qué ranura contiene el firmware de stock. El firmware r4 lo rechaza solo.
+4. Haz una copia completa (fase 1) **antes** de cualquier escritura y verifica sus hashes en el PC.
+5. Si es posible, conecta **UART** (115200 8N1, 3,3 V) antes de la fase 2. Sin UART, un fallo de arranque solo se diagnostica por el LED.
+6. La contraseña root del router quedó publicada en el historial público del repositorio. **Cámbiala** (`passwd`) antes de continuar.
 
 ## 1. Copia de seguridad completa (solo lectura)
 
