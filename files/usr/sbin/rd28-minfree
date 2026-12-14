@@ -1,0 +1,25 @@
+#!/bin/sh
+# Xiaomi RD28 r10: test lower vm.min_free_kbytes values safely.
+#   rd28-minfree status        value now, value configured, failures this boot
+#   rd28-minfree set 8192      configure and apply (8192, 4096, 2048 or 16384)
+#   rd28-minfree safe          back to 16384
+# While a value below 16384 is configured, /etc/init.d/rd28-tune checks dmesg
+# every minute and pstore at boot, and returns to 16384 on any page
+# allocation failure or OOM (option auto_revert).
+
+case "$1" in
+status|"")
+	echo "now: $(cat /proc/sys/vm/min_free_kbytes)  configured: $(uci -q get rd28.mem.min_free_kbytes)  auto_revert: $(uci -q get rd28.mem.auto_revert)"
+	echo "last revert: $(uci -q get rd28.mem.last_revert || echo none)"
+	echo "allocation failures / OOM this boot: $(dmesg | grep -ciE 'page allocation failure|Out of memory|oom-kill')"
+	grep -E "^(MemFree|MemAvailable):" /proc/meminfo ;;
+set)
+	case "$2" in 2048|4096|8192|16384) ;; *) echo "use 16384, 8192, 4096 or 2048"; exit 1 ;; esac
+	uci set rd28.mem.min_free_kbytes="$2"; uci commit rd28
+	/etc/init.d/rd28-tune restart
+	"$0" status ;;
+safe)
+	"$0" set 16384 ;;
+*)
+	echo "usage: $0 status|set N|safe"; exit 1 ;;
+esac

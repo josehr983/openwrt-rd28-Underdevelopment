@@ -41,3 +41,6 @@ CONFIG_PACKAGE_etherwake=y
 CONFIG_PACKAGE_luci-app-wol=y
 CONFIG_PACKAGE_luci-i18n-wol-es=y
 CONFIG_PACKAGE_kmod-tun=y
+# r10: HTTPS for LuCI, PPPoE in LuCI
+CONFIG_PACKAGE_luci-ssl=y
+CONFIG_PACKAGE_luci-proto-ppp=y

@@ -1,0 +1,57 @@
+#!/bin/sh
+# Xiaomi RD28 r10: give one jack the WAN role (r9/r10 ship with all four
+# jacks in the LAN and no WAN, so nothing reaches the LAN by mistake).
+#   rd28-wan show
+#   rd28-wan set lan1 dhcp        jack 1 (next to RESET) as DHCP WAN (+ wan6)
+#   rd28-wan set lan1 pppoe       PPPoE on jack 1; then set user and password:
+#       uci set network.wan.username='...'; uci set network.wan.password='...'
+#       uci commit network; ifup wan          (or in LuCI: Red > Interfaces)
+#   rd28-wan off                  jack back to the LAN, WAN removed
+# Run it from a PC on ANOTHER jack: the chosen jack leaves the LAN.
+
+brdev() {  # uci section of the br-lan device
+	uci show network | sed -n "s/^network\.\([^.]*\)\.name='br-lan'$/\1/p" | head -n1
+}
+wanzone() {
+	uci show firewall | sed -n "s/^firewall\.\([^.]*\)\.name='wan'$/\1/p" | head -n1
+}
+
+case "$1" in
+show|"")
+	echo "br-lan ports: $(uci -q get network."$(brdev)".ports)"
+	echo "wan: device=$(uci -q get network.wan.device) proto=$(uci -q get network.wan.proto)"
+	for i in lan1 lan2 lan3 lan4; do echo "$i carrier=$(cat /sys/class/net/$i/carrier 2>/dev/null)"; done ;;
+set)
+	port=$2; proto=${3:-dhcp}
+	case "$port" in lan1|lan2|lan3|lan4) ;; *) echo "port: lan1..lan4"; exit 1 ;; esac
+	case "$proto" in dhcp|pppoe) ;; *) echo "proto: dhcp or pppoe"; exit 1 ;; esac
+	dev=$(brdev); [ -n "$dev" ] || { echo "no br-lan device"; exit 1; }
+	[ "$(cat /sys/class/net/$port/carrier 2>/dev/null)" = 1 ] && \
+		echo "warning: $port has a link now; if your PC is on it you lose access"
+	uci -q del_list network."$dev".ports="$port"
+	uci -q delete network.wan; uci -q delete network.wan6
+	uci set network.wan=interface
+	uci set network.wan.device="$port"
+	uci set network.wan.proto="$proto"
+	uci set network.wan6=interface
+	uci set network.wan6.device="$port"
+	uci set network.wan6.proto=dhcpv6
+	[ "$proto" = pppoe ] && uci set network.wan6.device='@wan' && uci set network.wan.ipv6=auto
+	z=$(wanzone)
+	if [ -n "$z" ]; then
+		uci -q del_list firewall."$z".network=wan;  uci add_list firewall."$z".network=wan
+		uci -q del_list firewall."$z".network=wan6; uci add_list firewall."$z".network=wan6
+	else
+		echo "no firewall zone 'wan' found: add wan/wan6 to a WAN zone in LuCI"; fi
+	uci commit network; uci commit firewall
+	/etc/init.d/network reload; /etc/init.d/firewall reload
+	echo "WAN = $port ($proto)" ;;
+off)
+	port=$(uci -q get network.wan.device); dev=$(brdev)
+	uci -q delete network.wan; uci -q delete network.wan6
+	case "$port" in lan[1-4]) uci add_list network."$dev".ports="$port" ;; esac
+	uci commit network; /etc/init.d/network reload
+	echo "WAN removed; $port back in the LAN" ;;
+*)
+	echo "usage: $0 show | set lanN dhcp|pppoe | off"; exit 1 ;;
+esac

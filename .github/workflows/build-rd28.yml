@@ -49,9 +49,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # base = r7 lowmem + r8 userland; every other variant = base + ONE change
-        # (see scripts/apply-rd28.py section 8), so each is measured against base.
-        variant: [base, rxfix, monlazy, cpool2m, cpool512k, tz4m, fwmode2, pageowner]
+        # r10 = production candidate (rxfix + monlazy + cefix + 0828 + coherent_pool=512K
+        # on the r9 base). The r9 single-change variants stay defined in
+        # scripts/apply-rd28.py and can be added here to re-measure one change.
+        variant: [r10]
     env:
       RD28_VARIANT: ${{ matrix.variant }}
 
@@ -106,7 +107,7 @@ jobs:
           done
           ./scripts/feeds update -i
           ./scripts/feeds install -p luci luci luci-i18n-base-es luci-i18n-firewall-es luci-proto-wireguard \
-            luci-app-wol luci-i18n-wol-es \
+            luci-app-wol luci-i18n-wol-es luci-ssl luci-proto-ppp \
             2>&1 | tee -a "$GITHUB_WORKSPACE/logs/feeds.log"
           ./scripts/feeds install -p packages nano iperf3 etherwake 2>&1 | tee -a "$GITHUB_WORKSPACE/logs/feeds.log"
           if grep -qiE "recursive dependency|circular" "$GITHUB_WORKSPACE/logs/feeds.log"; then
@@ -139,7 +140,9 @@ jobs:
                      CONFIG_PACKAGE_luci CONFIG_PACKAGE_kmod-ath11k-ahb CONFIG_PACKAGE_ath11k-firmware-ipq5018-qcn6122 \
                      CONFIG_PACKAGE_kmod-wireguard CONFIG_PACKAGE_luci-proto-wireguard CONFIG_PACKAGE_luci-i18n-base-es \
                      CONFIG_TARGET_DEFAULT_LAN_IP_FROM_PREINIT CONFIG_PACKAGE_uboot-envtools \
-                     CONFIG_PACKAGE_iperf3 CONFIG_PACKAGE_ethtool CONFIG_PACKAGE_luci-app-wol CONFIG_PACKAGE_kmod-tun; do
+                     CONFIG_PACKAGE_iperf3 CONFIG_PACKAGE_ethtool CONFIG_PACKAGE_luci-app-wol CONFIG_PACKAGE_kmod-tun \
+                     CONFIG_PACKAGE_luci-ssl CONFIG_PACKAGE_luci-proto-ppp CONFIG_PACKAGE_ppp-mod-pppoe \
+                     CONFIG_PACKAGE_wpad-basic-mbedtls CONFIG_PACKAGE_luci-i18n-base-es; do
             grep -qx "${sym}=y" .config || { echo "::error::$sym is not selected after defconfig"; exit 1; }
           done
           grep -qx 'CONFIG_TARGET_PREINIT_IP="192.168.50.1"' .config || { echo "::error::preinit/LAN IP not 192.168.50.1"; exit 1; }
@@ -215,14 +218,15 @@ jobs:
           # each variant's DT change, present in it and absent elsewhere
           want() { if [ "$1" = yes ]; then grep -qE "$2" "$D" || { echo "::error::$RD28_VARIANT: DT lacks $2"; exit 1; }
                    else ! grep -qE "$2" "$D" || { echo "::error::$RD28_VARIANT: DT must not have $2"; exit 1; }; fi; }
-          v() { [ "$RD28_VARIANT" = "$1" ] && echo yes || echo no; }
-          want "$(v cpool512k)" 'coherent_pool=512K'
-          want "$( [ "$RD28_VARIANT" = cpool512k ] && echo no || echo yes)" 'coherent_pool=2M'
-          want "$(v pageowner)" 'page_owner=on'
-          want "$(v fwmode2)" 'qcom,ath11k-fw-memory-mode = <0x02>'
-          want "$( [ "$RD28_VARIANT" = fwmode2 ] && echo no || echo yes)" 'qcom,ath11k-fw-memory-mode = <0x01>'
-          want "$(v tz4m)" 'reg = <0x00 0x4ac00000 0x00 0x400000>'
-          want "$( [ "$RD28_VARIANT" = tz4m ] && echo no || echo yes)" 'reg = <0x00 0x4ac00000 0x00 0x200000>'
+          f() { grep -qx "$1" rd28-features && echo yes || echo no; }   # features of this variant
+          no() { [ "$1" = yes ] && echo no || echo yes; }
+          want "$(f pool512k)" 'coherent_pool=512K'
+          want "$(no "$(f pool512k)")" 'coherent_pool=2M'
+          want "$(f pageowner)" 'page_owner=on'
+          want "$(f fwmode2)" 'qcom,ath11k-fw-memory-mode = <0x02>'
+          want "$(no "$(f fwmode2)")" 'qcom,ath11k-fw-memory-mode = <0x01>'
+          want "$(f tz4m)" 'reg = <0x00 0x4ac00000 0x00 0x400000>'
+          want "$(no "$(f tz4m)")" 'reg = <0x00 0x4ac00000 0x00 0x200000>'
           grep -E 'bootargs|fw-memory-mode|4ac00000' "$D"
           echo "DTS pre-check OK"
 
@@ -269,7 +273,7 @@ jobs:
           # Extract only what is checked; tolerate unsquashfs warnings, the file checks below decide
           unsquashfs -q -n -d /tmp/su/root-x /tmp/su/sysupgrade-"$DEVICE"/root \
             lib/firmware/ath11k etc/board.d lib/upgrade etc/uci-defaults etc/hotplug.d \
-            etc/init.d usr/sbin usr/share/rd28-bdf lib/preinit etc/modules.d etc/rd28-variant >/dev/null 2>&1 || true
+            etc/init.d usr/sbin usr/share/rd28-bdf lib/preinit etc/modules.d etc/rd28-variant etc/config >/dev/null 2>&1 || true
           RX=/tmp/su/root-x
           ( cd "$RX" && sha256sum lib/firmware/ath11k/*/hw1.0/board*.bin ) | tee "$GITHUB_WORKSPACE/logs/image-board2.sha256"
           ( cd "$GITHUB_WORKSPACE/openwrt/files" && sha256sum lib/firmware/ath11k/*/hw1.0/board*.bin ) > /tmp/expected-board2
@@ -277,7 +281,8 @@ jobs:
           for f in etc/uci-defaults/90-rd28-bolivia etc/hotplug.d/ieee80211/90-rd28-country \
                    etc/init.d/rd28-bootcheck usr/sbin/rd28-bdf usr/sbin/rd28-wifi-load usr/sbin/rd28-diag \
                    etc/init.d/rd28-wifi usr/sbin/rd28-memsnap usr/sbin/rd28-irqwatch usr/sbin/rd28-minfree-ab \
-                   usr/sbin/rd28-irqaffinity \
+                   usr/sbin/rd28-irqaffinity usr/sbin/rd28-minfree usr/sbin/rd28-wan etc/init.d/rd28-tune \
+                   etc/config/rd28 \
                    etc/rd28-variant; do
             [ -e "$RX/$f" ] || [ -e "$RX/rom/$f" ] || { echo "::error::$f missing from rootfs"; exit 1; }
           done
@@ -303,20 +308,26 @@ jobs:
           has() {  # has <yes|no> <file> <pattern> <what>
             if [ "$1" = yes ]; then grep -q "$3" "$2" || { echo "::error::$RD28_VARIANT: $4 missing from $2"; exit 1; }
             else ! grep -q "$3" "$2" || { echo "::error::$RD28_VARIANT: $4 leaked into $2"; exit 1; }; fi; }
-          v() { [ "$RD28_VARIANT" = "$1" ] && echo yes || echo no; }
+          f() { grep -qx "$1" "$GITHUB_WORKSPACE/openwrt/rd28-features" && echo yes || echo no; }
+          echo "features: $(tr '\n' ' ' < "$GITHUB_WORKSPACE/openwrt/rd28-features")"
           ATHD=$(dirname "$(find build_dir -path '*backports-*/drivers/net/wireless/ath/ath11k/dp.c' | head -n1)")
           [ -f "$ATHD/dp.c" ] || { echo "::error::built ath11k sources not found"; exit 1; }
           echo "ath11k source: $ATHD"
           has yes "$ATHD/dp.c" ath11k_dp_profile_low_mem "lowmem DP profile"
-          has "$(v rxfix)" "$ATHD/dp_rx.c" ath11k_dp_rx_unmap_buf "RX fixes v4"
-          has "$(v monlazy)" "$ATHD/dp_rx.c" ath11k_dp_rxdma_mon_buf_ring_setup "lazy monitor buffers"
-          cp=no; case "$RD28_VARIANT" in cpool2m|cpool512k) cp=yes;; esac
-          has "$cp" "$KDIR/drivers/soc/qcom/mdt_loader.c" '&dma_ptr, GFP_KERNEL' "0828 (MPD segments GFP_KERNEL)"
-          if [ "$RD28_VARIANT" = pageowner ]; then
+          has "$(f rxfix)" "$ATHD/dp_rx.c" ath11k_dp_rx_unmap_buf "RX fixes v4"
+          has "$(f monlazy)" "$ATHD/dp_rx.c" ath11k_dp_rxdma_mon_buf_ring_setup "lazy monitor buffers"
+          has "$(f cefix)" "$ATHD/ahb.c" ce_ie_lock "AHB CE interrupt-enable lock"
+          has "$(f cpool)" "$KDIR/drivers/soc/qcom/mdt_loader.c" '&dma_ptr, GFP_KERNEL' "0828 (MPD segments GFP_KERNEL)"
+          if [ "$(f pageowner)" = yes ]; then
             grep -qx "CONFIG_PAGE_OWNER=y" "$KDIR/.config" || { echo "::error::CONFIG_PAGE_OWNER not set"; exit 1; }
           else
             ! grep -qx "CONFIG_PAGE_OWNER=y" "$KDIR/.config" || { echo "::error::page_owner leaked into $RD28_VARIANT"; exit 1; }
           fi
+          # the objects were really built (not only the patched sources)
+          find build_dir -path '*ath11k/ath11k.ko' | grep -q . || { echo "::error::ath11k.ko not built"; exit 1; }
+          # r10 defaults: safe min_free, LAN-only SSH, HTTPS LuCI
+          grep -q "option min_free_kbytes '16384'" "$RX/etc/config/rd28" || { echo "::error::rd28 min_free default not 16384"; exit 1; }
+          grep -q "dropbear.@dropbear\[0\].Interface='lan'" "$RX/etc/uci-defaults/90-rd28-bolivia" || { echo "::error::dropbear not limited to LAN"; exit 1; }
           grep -qx "$(tr -d '[:space:]' < "$GITHUB_WORKSPACE/RELEASE")-$RD28_VARIANT" "$RX/etc/rd28-variant"
           grep -q "192.168.50.1" "$RX/etc/board.d/99-lan-ip" || { echo "::error::default LAN IP not set"; exit 1; }
           grep -qE '^pi_ip="?192\.168\.50\.1"?$' "$RX/lib/preinit/00_preinit.conf" || { echo "::error::failsafe IP not set"; exit 1; }
@@ -411,18 +422,17 @@ jobs:
         run: |
           ls -la out
           VARIANTS=""
-          for v in base rxfix monlazy cpool2m cpool512k tz4m fwmode2 pageowner; do [ -s "out/sha256sums-$v.txt" ] && VARIANTS="$VARIANTS $v"; done
+          for v in r10 base rxfix monlazy cpool2m cpool512k tz4m fwmode2 pageowner; do [ -s "out/sha256sums-$v.txt" ] && VARIANTS="$VARIANTS $v"; done
           [ -n "$VARIANTS" ] || { echo "::error::no variant built"; exit 1; }
           echo "publishing:$VARIANTS"
           TAG="rd28-$(date -u +%Y%m%d)-$(tr -d '[:space:]' < RELEASE)"
           if gh release view "$TAG" >/dev/null 2>&1; then TAG="$TAG-b${{ github.run_number }}"; fi
           {
-            echo "Xiaomi RD28 (AX3000 NE) - r8 MEASUREMENT BUILD - UNTESTED ON HARDWARE"
+            echo "Xiaomi RD28 (AX3000 NE) - r10 PRODUCTION CANDIDATE - NOT YET TESTED ON HARDWARE"
             echo
-            echo "Variants built:$VARIANTS"
-            echo "base = r7 lowmem + late Wi-Fi service with crash latch + measuring tools + WoL."
-            echo "Every other variant = base + ONE change (rxfix, monlazy, cpool2m, cpool512k, tz4m, fwmode2, pageowner);"
-            echo "measure each against base. Read HANDOFF_QWEN.md first."
+            echo "Built:$VARIANTS"
+            echo "r10 = r9 base + RX fixes (11) + lazy monitor buffers + AHB CE lock + Q6 loader fix 0828 + coherent_pool=512K."
+            echo "Recovery/backup: release rd28-20261214-r9 (base). Read HANDOFF_QWEN.md first."
             echo
             echo '```'
             cat out/revisions.txt
@@ -433,5 +443,5 @@ jobs:
           FILES=""
           for v in $VARIANTS; do FILES="$FILES $(ls out/*xiaomi_rd28-$v[-.]* | tr '\n' ' ')"; done
           gh release create "$TAG" --prerelease --target "$GITHUB_SHA" \
-            --title "RD28 OpenWrt ${TAG} (diagnostico; sin probar en hardware)" --notes-file notes.md \
+            --title "RD28 OpenWrt ${TAG} (candidato; sin probar en hardware)" --notes-file notes.md \
             $FILES out/sha256sums-*.txt out/config-*.buildinfo out/revisions.txt out/build-*.log.xz
