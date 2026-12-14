@@ -1,0 +1,34 @@
+#!/bin/sh
+# Xiaomi RD28 r10.1: memory over time, without page_owner. Started by
+# /etc/init.d/rd28-tune; one line every 10 min into /tmp/rd28-memlog (last
+# 48 h kept). r9's page_owner showed +2.2 MB/h in the 2.4 GHz CE buffers in
+# the first hour; this log shows whether that keeps growing.
+#   rd28-memlog show        the log
+#   rd28-memlog slope       MemAvailable change per hour over the log
+LOG=/tmp/rd28-memlog
+
+line() {
+	st=0; for i in $(iw dev 2>/dev/null | awk '/Interface/{print $2}'); do
+		st=$((st + $(iw dev "$i" station dump 2>/dev/null | grep -c ^Station))); done
+	printf "%s up=%s %s sta=%s pool_dma=%s\n" "$(date +%FT%T)" "$(cut -d' ' -f1 /proc/uptime | cut -d. -f1)" \
+		"$(awk '/^(MemFree|MemAvailable|Slab|SUnreclaim):/{printf "%s=%s ", $1, $2}' /proc/meminfo | tr -d ':')" \
+		"$st" "$(cat /sys/kernel/debug/dma_pools/pool_size_dma 2>/dev/null || echo ?)"
+}
+
+case "$1" in
+run)
+	grep -q ' /sys/kernel/debug ' /proc/mounts || mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+	while :; do
+		line >> "$LOG"
+		[ "$(wc -l < "$LOG")" -gt 288 ] && sed -i 1d "$LOG"
+		sleep 600
+	done ;;
+show|"")
+	cat "$LOG" 2>/dev/null ;;
+slope)
+	awk '{ for (i=1;i<=NF;i++) { split($i,kv,"="); v[kv[1]]=kv[2] } }
+	     NR==1 { u0=v["up"]; a0=v["MemAvailable"] } { u1=v["up"]; a1=v["MemAvailable"] }
+	     END { if (u1>u0) printf "MemAvailable %+.0f kB/h over %.1f h (%d samples)\n", (a1-a0)*3600/(u1-u0), (u1-u0)/3600, NR; else print "not enough samples" }' "$LOG" ;;
+*)
+	echo "usage: $0 show|slope|run"; exit 1 ;;
+esac

@@ -76,7 +76,8 @@ define Device/xiaomi_rd28
 	PAGESIZE := 2048
 	NAND_SIZE := 128m
 	KERNEL_SIZE := 36864k
-	DEVICE_PACKAGES := ath11k-firmware-ipq5018-qcn6122 kmod-ath11k-ahb
+	DEVICE_PACKAGES := ath11k-firmware-ipq5018-qcn6122 kmod-ath11k-ahb \
+		-kmod-usb3 -kmod-usb-dwc3 -kmod-usb-dwc3-qcom -e2fsprogs -kmod-fs-ext4 -losetup
 ifeq ($(IB),)
 ifneq ($(CONFIG_TARGET_ROOTFS_INITRAMFS),)
 	ARTIFACTS := initramfs-factory.ubi
@@ -236,9 +237,14 @@ print(f"+ target/linux/qualcommax/ipq50xx/config-default: {syms}")
 #   tz4m      &tz_region 4 MiB as the stock DT (r9: measured cost, no benefit)
 #   fwmode2   ath11k fw memory mode 2 (r9: no host RAM effect, see report R10)
 #   pageowner CONFIG_PAGE_OWNER, page_owner=on, slabinfo (diagnostic only)
+#   nozstd    UBIFS without zstd: ubifs_compressors_init otherwise takes two
+#             2 MiB zstd streams at boot (page_owner, r9). 6.18 UBIFS formats
+#             new volumes with zstd when present, so moving an existing
+#             zstd overlay to this kernel needs sysupgrade -n.
+# Every variant: no USB/ext4 packages (the stock DT has usb3 disabled).
 import os
 VARIANTS = {
-    "r10": ("rxfix", "monlazy", "cefix", "cpool", "pool512k"),
+    "r10": ("rxfix", "monlazy", "cefix", "cpool", "pool512k", "nozstd"),
     "base": (),
     "rxfix": ("rxfix",), "monlazy": ("monlazy",), "cpool2m": ("cpool",),
     "cpool512k": ("cpool", "pool512k"), "tz4m": ("tz4m",), "fwmode2": ("fwmode2",),
@@ -352,6 +358,8 @@ if "fwmode2" in FEAT:
     dts.write_bytes(data.replace("qcom,ath11k-fw-memory-mode = <1>;",
                                  "qcom,ath11k-fw-memory-mode = <2>;").encode("utf-8"))
     print(f"~ {dts.relative_to(ow)}: ath11k fw memory mode 1 -> 2 (both radios)")
+if "nozstd" in FEAT:
+    kconfig_add(["# CONFIG_UBIFS_FS_ZSTD is not set"], "UBIFS without zstd")
 if "pageowner" in FEAT:
     kconfig_add(["CONFIG_PAGE_OWNER=y", "CONFIG_PAGE_EXTENSION=y", "CONFIG_STACKTRACE=y",
                  "CONFIG_STACKDEPOT=y", "# CONFIG_PAGE_TABLE_CHECK is not set",

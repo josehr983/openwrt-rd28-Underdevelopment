@@ -281,7 +281,7 @@ jobs:
           for f in etc/uci-defaults/90-rd28-bolivia etc/hotplug.d/ieee80211/90-rd28-country \
                    etc/init.d/rd28-bootcheck usr/sbin/rd28-bdf usr/sbin/rd28-wifi-load usr/sbin/rd28-diag \
                    etc/init.d/rd28-wifi usr/sbin/rd28-memsnap usr/sbin/rd28-irqwatch usr/sbin/rd28-minfree-ab \
-                   usr/sbin/rd28-irqaffinity usr/sbin/rd28-minfree usr/sbin/rd28-wan etc/init.d/rd28-tune \
+                   usr/sbin/rd28-irqaffinity usr/sbin/rd28-minfree usr/sbin/rd28-wan etc/init.d/rd28-tune usr/sbin/rd28-memlog \
                    etc/config/rd28 \
                    etc/rd28-variant; do
             [ -e "$RX/$f" ] || [ -e "$RX/rom/$f" ] || { echo "::error::$f missing from rootfs"; exit 1; }
@@ -323,6 +323,12 @@ jobs:
           else
             ! grep -qx "CONFIG_PAGE_OWNER=y" "$KDIR/.config" || { echo "::error::page_owner leaked into $RD28_VARIANT"; exit 1; }
           fi
+          if [ "$(f nozstd)" = yes ]; then
+            ! grep -qx "CONFIG_UBIFS_FS_ZSTD=y" "$KDIR/.config" || { echo "::error::UBIFS zstd still enabled"; exit 1; }
+          fi
+          # no USB/ext4 in the image (stock DT: usb3 disabled)
+          M=$(ls "$TARGET_DIR"/*"$DEVICE"*.manifest | head -n1)
+          ! grep -qE "^(kmod-usb3|kmod-usb-dwc3|e2fsprogs|kmod-fs-ext4|losetup) " "$M" || { echo "::error::USB/ext4 packages still in the image"; exit 1; }
           # the objects were really built (not only the patched sources)
           find build_dir -path '*ath11k/ath11k.ko' | grep -q . || { echo "::error::ath11k.ko not built"; exit 1; }
           # r10 defaults: safe min_free, LAN-only SSH, HTTPS LuCI
@@ -431,7 +437,8 @@ jobs:
             echo "Xiaomi RD28 (AX3000 NE) - r10 PRODUCTION CANDIDATE - NOT YET TESTED ON HARDWARE"
             echo
             echo "Built:$VARIANTS"
-            echo "r10 = r9 base + RX fixes (11) + lazy monitor buffers + AHB CE lock + Q6 loader fix 0828 + coherent_pool=512K."
+            echo "r10 = r9 base + RX fixes (11) + lazy monitor buffers + AHB CE lock + Q6 loader fix 0828 + coherent_pool=512K;"
+            echo "r10.1 adds UBIFS without zstd (install with sysupgrade -n), no USB/ext4 packages, rd28-memlog."
             echo "Recovery/backup: release rd28-20261214-r9 (base). Read HANDOFF_QWEN.md first."
             echo
             echo '```'
