@@ -10,9 +10,29 @@
 > - r9 trae la instalación permanente de `base` y **una variante por cada posible mejora**, para medirlas por separado contra `base`.
 > - El análisis está en `docs/INFORME_COMPATIBILIDAD.md`, secciones R9 y R8. Medido en vivo: ~21,5 MB de la caída de `MemAvailable` eran la reserva de `min_free_kbytes`, y los pools DMA suman 8 MiB. **Ningún ahorro de las variantes está medido todavía.**
 
-## Release a probar: r9 (pendiente)
+## Release a probar: `rd28-20261214-r9`
 
-La tabla con enlaces y SHA256 se completa cuando termine la compilación de r9 en el CI. **No uses la release r8** (mapa de puertos erróneo).
+https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/tag/rd28-20261214-r9
+
+| Archivo | Uso | SHA256 |
+|---|---|---|
+| [`…-base-initramfs-factory.ubi`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r9/openwrt-qualcommax-ipq50xx-xiaomi_rd28-base-initramfs-factory.ubi) | **Paso A** (RAM, desde stock) | `682e9288d2bf422aafa2d4b746def7cb59240146afdb80de0ffb19ae2c865bed` |
+| [`…-base-squashfs-sysupgrade.bin`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r9/openwrt-qualcommax-ipq50xx-xiaomi_rd28-base-squashfs-sysupgrade.bin) | **Paso B** (instalación permanente) | `255c2dbf97856e19799483b5487c40be8f6a1e92119f2bcb446393132303695d` |
+| [`…-rxfix-squashfs-sysupgrade.bin`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r9/openwrt-qualcommax-ipq50xx-xiaomi_rd28-rxfix-squashfs-sysupgrade.bin) | Paso D | `16164bf06009536adcc21b257ad45c5f68f5beb3a1ee9336054451f2ece21e5f` |
+| [`…-cpool2m-squashfs-sysupgrade.bin`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r9/openwrt-qualcommax-ipq50xx-xiaomi_rd28-cpool2m-squashfs-sysupgrade.bin) | Paso D | `229b1ff336dfbd0217050e602d33c75080eb2953fa27e37cc9e4dba3f574865b` |
+| [`…-cpool512k-squashfs-sysupgrade.bin`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r9/openwrt-qualcommax-ipq50xx-xiaomi_rd28-cpool512k-squashfs-sysupgrade.bin) | Paso D | `c75a4e6d69a0c291168ae0cfb92a43c48657be4430b48ac58feb5f4d07a72f14` |
+| [`…-tz4m-squashfs-sysupgrade.bin`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r9/openwrt-qualcommax-ipq50xx-xiaomi_rd28-tz4m-squashfs-sysupgrade.bin) | Paso D | `5e444dd052ab7f3a4c86a7c6fc911502f60c6bde9b0778a15f6de6cbe21a807c` |
+| [`…-fwmode2-squashfs-sysupgrade.bin`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r9/openwrt-qualcommax-ipq50xx-xiaomi_rd28-fwmode2-squashfs-sysupgrade.bin) | Paso D | `2629f9e1d163f60a4c16111560b611c50223ff09b35fb82d89958db0e1b606e2` |
+| [`…-monlazy-squashfs-sysupgrade.bin`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r9/openwrt-qualcommax-ipq50xx-xiaomi_rd28-monlazy-squashfs-sysupgrade.bin) | Paso D | `0344b650633477a0606474fdba4a6e1943384a3bc4715fb181b1a0ce5266172d` |
+| [`…-pageowner-squashfs-sysupgrade.bin`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r9/openwrt-qualcommax-ipq50xx-xiaomi_rd28-pageowner-squashfs-sysupgrade.bin) | Paso D | `e6a03e5f0f7c2f62db61d7435d8bbc0f95a0140e52fba9cd06324db6de97b040` |
+
+- Cada variante también trae `initramfs-factory.ubi` e `initramfs-uImage.itb` (TFTP con UART). Sus hashes están en `sha256sums-<variante>.txt` de la release.
+- **Revisiones:** OpenWrt `c3911edfb70a827f6bd136573628031ef2217b5d` (6.18.67); packages `2cdd2134…`; luci `87d7143d…`. Workflow run 49307184666.
+- **Verificado por el CI en las 8 variantes:**
+  - mapa de puertos r9 (sin `lan5` ni puerto 4 del switch, con el preset de cable corto del GE PHY, `board.d` con `lan1`–`lan4` y `eth0` fuera del bridge);
+  - los 8 BDF 2.7 y la protección de ranura;
+  - ath11k sin autoload;
+  - el cambio de cada variante presente solo en ella.
 
 ## 0. Reglas (sin cambios)
 
