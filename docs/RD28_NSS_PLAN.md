@@ -39,7 +39,9 @@ Se conservan sin cambios:
 | **nss2** | Etiquetador `tag_8021q` para el YT9215 (como `qca-8021q`, `rtl8365mb-8021q` y `an8855-8021q` de este árbol), seleccionable en tiempo de ejecución con la etiqueta nativa por defecto. Solo se prueba que compile hasta que nss1 pase | Tráfico de los puertos LAN por la ruta NSS; VLAN y aislamiento correctos |
 | **nss3** | Wi‑Fi offload (`ATH11K_NSS_SUPPORT`) | Throughput Wi‑Fi hacia el objetivo de 800 Mbps sin OOM |
 
-El etiquetador del YT9215 es trabajo de kernel nuevo (driver DSA y etiquetador). En este árbol no existe para ningún switch Motorcomm. La gestión siempre queda en `eth0` (GE PHY), así que un fallo del plano conmutado no deja el equipo inaccesible.
+El etiquetador del YT9215 es trabajo de kernel nuevo (driver DSA y etiquetador). En este árbol no existe para ningún switch Motorcomm. Corrección (r9, diagnóstico en vivo): `eth0` **no** es una boca. El GE PHY va soldado al PHY4 del YT9215, como en el CR880x, así que no sirve de acceso de gestión independiente. Las cuatro bocas cuelgan de `eth1`.
+- Un fallo del plano conmutado deja sin Ethernet. La recuperación es por failsafe o por el fallback de U-Boot a stock.
+- Usar `eth0` como segundo conducto CPU (puerto 4 del switch como CPU, como `ethernet-port@5` del CR880x) es una etapa posterior: necesita soporte multi‑CPU en `yt921x`.
 
 ## Riesgos conocidos de nss0
 

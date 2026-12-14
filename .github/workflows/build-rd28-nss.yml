@@ -184,6 +184,8 @@ jobs:
                    'reg = <0x00 0x40000000 0x00 0x800000>' 'q6-region-qcn6122-1@4d200000' 'm3-dump-qcn6122-1@4df00000'; do
             grep -qF "$p" "$D" || { echo "::error::DT lacks: $p"; exit 1; }
           done
+          ! grep -q 'label = "lan5"' "$D" || { echo "::error::switch port 4 (GE PHY link) declared as a jack"; exit 1; }
+          grep -q 'qcom,dac-preset-short-cable' "$D" || { echo "::error::ge_phy short-cable preset missing"; exit 1; }
           grep -nE "@4[0-9a-f]{7} \{|reg = <0x00 0x4[0-9a-f]{7}" "$D" | head -n 40 | tee "$GITHUB_WORKSPACE/logs/reserved-memory.txt"
           echo "DTS pre-check OK"
 

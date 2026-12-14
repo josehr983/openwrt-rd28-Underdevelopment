@@ -27,10 +27,17 @@
  *  - LEDs  : blue GPIO0 / orange GPIO1 (stock pwm-rgb; driven here as plain
  *            GPIOs because mainline pinctrl has no pwm0 function on GPIO0)
  *  - MDIO1 : GPIO36/37 (stock mdio_pinmux)
- *  - GMAC0 : internal GE PHY (MDIO addr 7), stock dp1 = label/WAN MAC
+ *  - GMAC0 : internal GE PHY (MDIO addr 7), stock dp1 = label/WAN MAC.
+ *            r9: the GE PHY is NOT a front jack. It is wired back to back
+ *            to YT9215 PHY4 (stock /etc/config/port_map routes jack 1 over
+ *            it; on a live r7 unit eth0 and switch port 4 carried mirrored
+ *            counters, linked at 100 Mbps, and formed a bridge loop that STP
+ *            blocked). Same layout as the CMCC MR3000D-CI reference board.
  *  - GMAC1 : SGMII+ forced 2500 (stock switch_mac_mode 0xc, port_id 2
  *            forced-speed 2500) to an external Motorcomm YT921x switch
  *            (stock U-Boot carries yt_smi_switch_read/write)
+ *  - Jacks : 4, numbered 1-4 from top to bottom (stock port_map):
+ *            jack 1 = PHY3, jack 2 = PHY2, jack 3 = PHY1, jack 4 = PHY0
  *  - QCN6122 boot-args : <type 2 (PCIE1), len 4, UPD 2, reset GPIO 18>
  *
  * Wi-Fi memory addresses intentionally follow OpenWrt (fw-memory-mode 1),
@@ -189,17 +196,20 @@
 /*
  * =================================================================
  *     _______________________
- *    |        IPQ5018        |
- *    | +------+   +--------+ |
- *    | | MAC0 |---| GE Phy |-+---- RJ45 (wan)
- *    | +------+   +--------+ |             ______________________
- *    | +------+   +--------+ |            |   Motorcomm YT9215    |
- *    | | MAC1 |---| Uniphy |-+-- 2500 ----+ port 8 (cpu)          |
- *    | +------+   +--------+ |  base-x    | ports 0-4 -> RJ45 lan |
- *    |_______________________|            |______________________|
+ *    |        IPQ5018        |              ______________________
+ *    | +------+   +--------+ |   internal  |   Motorcomm YT9215    |
+ *    | | MAC0 |---| GE Phy |-+-------------+ PHY4 (unused, r9)     |
+ *    | +------+   +--------+ |             | PHY3 -> jack 1 (lan1) |
+ *    | +------+   +--------+ |             | PHY2 -> jack 2 (lan2) |
+ *    | | MAC1 |---| Uniphy |-+-- 2500 -----+ PHY1 -> jack 3 (lan3) |
+ *    | +------+   +--------+ |  base-x     | PHY0 -> jack 4 (lan4) |
+ *    |_______________________|  port 8 cpu |______________________|
  *
- * Which YT9215 ports are wired to the front jacks is UNVERIFIED: all five
- * internal PHY ports are declared (unwired ones simply never get carrier).
+ * Jack numbering from the stock /etc/config/port_map ("1-4 from top to
+ * bottom"). All four jacks go through eth1. Switch port 4 (the GE PHY link)
+ * is left out: as a plain user port it bridged eth0 back into the LAN. Using
+ * it as a second CPU port (as NSS-EDMA does on the CR880x) needs DSA
+ * multi-CPU support in yt921x and is not done here.
  * =================================================================
  */
 
@@ -216,7 +226,7 @@
 	assigned-clock-rates = <UNIPHY_REFCLK_50MHZ>;
 };
 
-/* MAC0 -> internal GE PHY -> RJ45 (stock dp1, label MAC) */
+/* MAC0 -> internal GE PHY -> YT9215 PHY4 (back to back; unused in r9) */
 &gmac0 {
 	status = "okay";
 };
@@ -231,6 +241,11 @@
 		speed = <2500>;
 		full-duplex;
 	};
+};
+
+/* Back-to-back short trace to the switch PHY, as on every such IPQ5018 board */
+&ge_phy {
+	qcom,dac-preset-short-cable;
 };
 
 &mdio1 {
@@ -269,6 +284,7 @@
 				reg = <3>;
 			};
 
+			/* PHY4: back-to-back link to the IPQ5018 GE PHY (no port) */
 			sw_phy4: ethernet-phy@4 {
 				reg = <4>;
 			};
@@ -278,39 +294,36 @@
 			#address-cells = <1>;
 			#size-cells = <0>;
 
+			/* jack 4 */
 			ethernet-port@0 {
 				reg = <0>;
-				label = "lan1";
+				label = "lan4";
 				phy-mode = "internal";
 				phy-handle = <&sw_phy0>;
 			};
 
+			/* jack 3 */
 			ethernet-port@1 {
 				reg = <1>;
-				label = "lan2";
+				label = "lan3";
 				phy-mode = "internal";
 				phy-handle = <&sw_phy1>;
 			};
 
+			/* jack 2 */
 			ethernet-port@2 {
 				reg = <2>;
-				label = "lan3";
+				label = "lan2";
 				phy-mode = "internal";
 				phy-handle = <&sw_phy2>;
 			};
 
+			/* jack 1 */
 			ethernet-port@3 {
 				reg = <3>;
-				label = "lan4";
+				label = "lan1";
 				phy-mode = "internal";
 				phy-handle = <&sw_phy3>;
-			};
-
-			ethernet-port@4 {
-				reg = <4>;
-				label = "lan5";
-				phy-mode = "internal";
-				phy-handle = <&sw_phy4>;
 			};
 
 			ethernet-port@8 {
