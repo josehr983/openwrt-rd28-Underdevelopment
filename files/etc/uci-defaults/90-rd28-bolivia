@@ -21,19 +21,9 @@ EOF
 # /etc/hotplug.d/ieee80211/90-rd28-country); remember the wish here.
 touch /etc/rd28-country-bo
 
-# Initramfs test image only: the root filesystem is RAM, there is no overlay.
-# Put ALL Ethernet ports in the LAN bridge (192.168.50.1) so the board is
-# reachable whichever port the tester plugs into. The flashed (squashfs)
-# image keeps the normal LAN/WAN split.
-if [ "$(awk '$2=="/"{t=$3} END{print t}' /proc/mounts)" != "overlay" ]; then
-	sec=$(uci show network | sed -n "s/^network\.\([^.]*\)\.name='br-lan'$/\1/p" | head -n1)
-	if [ -n "$sec" ]; then
-		uci -q del_list network."$sec".ports='eth0'
-		uci add_list network."$sec".ports='eth0'
-		uci -q delete network.wan
-		uci -q delete network.wan6
-		uci commit network
-	fi
-fi
+# r9: no initramfs special case any more. All four jacks are LAN by default
+# (board.d) and eth0 -- the GE PHY wired back to back to switch PHY4 -- must
+# never join br-lan: in r5-r8 adding it there made a bridge loop through the
+# switch (held only by STP).
 
 exit 0

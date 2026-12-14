@@ -208,6 +208,10 @@ jobs:
           D="$GITHUB_WORKSPACE/logs/ipq5018-rd28.decompiled.dts"
           grep -q 'compatible = "ramoops"' "$D"
           grep -q 'earlycon' "$D"
+          # r9 port map: no switch port 4 / "lan5"; GE PHY short-cable preset
+          ! grep -q 'label = "lan5"' "$D" || { echo "::error::lan5 (switch port 4 = GE PHY link) still a user port"; exit 1; }
+          ! grep -q 'ethernet-port@4 ' "$D" || { echo "::error::switch port 4 still declared"; exit 1; }
+          grep -q 'qcom,dac-preset-short-cable' "$D" || { echo "::error::ge_phy short-cable preset missing"; exit 1; }
           # each variant's DT change, present in it and absent elsewhere
           want() { if [ "$1" = yes ]; then grep -qE "$2" "$D" || { echo "::error::$RD28_VARIANT: DT lacks $2"; exit 1; }
                    else ! grep -qE "$2" "$D" || { echo "::error::$RD28_VARIANT: DT must not have $2"; exit 1; }; fi; }
@@ -273,10 +277,14 @@ jobs:
           for f in etc/uci-defaults/90-rd28-bolivia etc/hotplug.d/ieee80211/90-rd28-country \
                    etc/init.d/rd28-bootcheck usr/sbin/rd28-bdf usr/sbin/rd28-wifi-load usr/sbin/rd28-diag \
                    etc/init.d/rd28-wifi usr/sbin/rd28-memsnap usr/sbin/rd28-irqwatch usr/sbin/rd28-minfree-ab \
+                   usr/sbin/rd28-irqaffinity \
                    etc/rd28-variant; do
             [ -e "$RX/$f" ] || [ -e "$RX/rom/$f" ] || { echo "::error::$f missing from rootfs"; exit 1; }
           done
           grep -q "xiaomi,rd28" "$RX/etc/board.d/02_network" || { echo "::error::02_network lacks RD28"; exit 1; }
+          # r9 port map: four jacks on eth1, eth0 (GE PHY <-> switch PHY4) in no bridge
+          grep -q 'ucidef_set_interface_lan "lan1 lan2 lan3 lan4"' "$RX/etc/board.d/02_network" || { echo "::error::RD28 port map not r9"; exit 1; }
+          ! grep -q "ports='eth0'" "$RX/etc/uci-defaults/90-rd28-bolivia" || { echo "::error::eth0 still added to br-lan"; exit 1; }
           grep -q "xiaomi,rd28" "$RX/lib/upgrade/platform.sh" || { echo "::error::platform.sh lacks RD28"; exit 1; }
           KDIR=$(ls -d build_dir/target-*/linux-qualcommax_ipq50xx/linux-*/ | head -n1)
           grep -E "^CONFIG_NET_DSA_(YT92|TAG_YT92)" "$KDIR/.config" | tee "$GITHUB_WORKSPACE/logs/kernel-yt92xx.config"

@@ -4,6 +4,92 @@ Rama: `claude/rd28-mainline` · Base: OpenWrt `main` fijado en `c3911edfb70a827f
 
 Desde r5, el diseño se contrastó con datos reales de una unidad, extraídos por Qwen en solo lectura el 13/12/2026: el DTB en ejecución, el U-Boot, su entorno, ART, el volumen kernel y los BDF de stock. Los volcados **no** se publican; en el repositorio solo están los dos BDF genéricos (`firmware/xiaomi_rd28/`).
 
+## R9. Diagnóstico en vivo de r7 y corrección del mapa de puertos
+
+El 14/12/2026 se diagnosticó por SSH un RD28 con r7‑`lowmem` (initramfs, 3 h encendido, dos AP activos y **0 clientes**).
+- Solo lectura, salvo una prueba de `vm.min_free_kbytes` de unos 25 s que terminó restaurado en 16384.
+- No se escribió nada en flash ni en el entorno de U-Boot.
+- Los datos en bruto quedan en local; incluyen MAC, por eso no van al repositorio.
+
+### R9.1 `eth0` no es una boca: bucle a través del switch (error de diseño desde r5)
+
+**Evidencia en vivo:**
+- `eth0` y `lan5` (puerto 4 del YT9215) enlazan los dos a 100 Mbps.
+- Sus contadores son espejo exacto: rx de eth0 = tx de lan5 = 987 313 bytes y 13 087 paquetes en cada sentido.
+- En initramfs ambos estaban en `br-lan` y el STP del bridge tenía `eth0` en BLOCKING (estado 4). Era un bucle, contenido solo por STP.
+
+**Evidencia de stock** (`/etc/config/port_map`):
+- 4 bocas, "de arriba abajo 1–4": boca 1 = PHY3, boca 2 = PHY2, boca 3 = PHY1, boca 4 = PHY0.
+- La boca 1 sale por `cpu_port 4` → `eth0` y las demás por `eth1`. Todas son `lan`; Xiaomi detecta la WAN por software.
+- Es el mismo diseño que la placa de referencia CMCC MR3000D‑CI de OpenWrt: PHY4 del switch ↔ GE PHY, con `qcom,dac-preset-short-cable`.
+
+**Consecuencias en r5–r8:**
+- El DTS declaraba el puerto 4 como boca "lan5" y `board.d` ponía `wan = eth0`.
+- En una instalación permanente, la WAN habría quedado **dentro de la LAN**: el GE PHY está unido por el switch a las bocas puenteadas. Además, ningún módem conectado a una boca habría llegado a una WAN real.
+- **No instales r8 de forma permanente.**
+
+**Corrección r9:**
+- DTS: 4 bocas `lan1` (arriba) … `lan4` (abajo); el puerto 4 no se declara.
+- `&ge_phy { qcom,dac-preset-short-cable; }`.
+- `board.d`: `ucidef_set_interface_lan "lan1 lan2 lan3 lan4"`, **sin WAN por defecto**. Es lo seguro para la primera instalación; la WAN se asigna a una boca en LuCI.
+- `uci-defaults` ya no mete `eth0` en `br-lan`.
+- El CI comprueba las tres cosas.
+- Usar `eth0` como segundo conducto CPU, como hace NSS‑EDMA en el CR880x, requiere soporte multi‑CPU en `yt921x`; queda pendiente.
+- **Pendiente de confirmar en el equipo:** el PC del diagnóstico estaba en el puerto 3 del switch (PHY3), que según `port_map` es la boca 1 (la de arriba).
+
+### R9.2 Memoria: lo que es contabilidad y lo que es uso real
+
+Medido en la instantánea:
+
+| Dato | Valor |
+|---|---|
+| MemTotal | 182 328 kB |
+| MemFree | 31 324 kB |
+| MemAvailable | **9 700 kB** |
+| Shmem (rootfs del initramfs) | 31 440 kB |
+| Slab | 24 548 kB (no recuperable: 18 644 kB) |
+| AnonPages | 5 680 kB |
+| VmallocUsed | 8 008 kB |
+| Suma de marcas `high` de las zonas | 24 704 kB |
+
+**Prueba de `min_free_kbytes`** (`rd28-minfree-ab`, cada valor 5 s, mismo momento):
+
+| min_free_kbytes | MemFree | MemAvailable | Σ high |
+|---|---|---|---|
+| 16384 (original) | 33 272 | 12 032 | 24 704 |
+| 8192 | 37 756 | 28 804 | 12 416 |
+| 4096 | 41 752 | 38 944 | 6 272 |
+| 2048 | 44 312 | 45 224 | 3 200 |
+| 16384 (restaurado) | 44 108 | 22 868 | 24 704 |
+
+Se separan dos efectos:
+
+1. **Contabilidad.** Unos 21,5 MB de la caída de `MemAvailable` son la reserva de las marcas de agua (Σ high pasa de 24 704 a 3 200 kB). Esa memoria nunca faltó.
+2. **`MemFree` subió unos 11 MB y se quedó arriba** al restaurar 16384: `MemAvailable` pasó de 12,0 a 22,9 MB con el mismo valor.
+   - La causa **no está probada**.
+   - La candidata son las listas de páginas por CPU (PCP). Con 16384 su tope es de 2560 páginas por CPU, unos 10 MB cada una; tras la prueba tenían unas 500 páginas por CPU.
+   - Falta el recuento anterior a la prueba, así que hay que repetirlo en squashfs: medir el recuento PCP, cambiar el valor y volver a medir.
+
+- **Margen real** con 0 clientes: 31–44 MB libres. De lo usado, 31 MB son el rootfs en RAM del initramfs, que en squashfs no existe.
+- No se recomienda bajar `min_free_kbytes` sin una prueba larga con tráfico: la reserva protege las asignaciones atómicas del refill RX de ath11k.
+- La afirmación de R8.7 de que "Tailscale no cabe" se rebaja a **"no medido en squashfs"**.
+
+**Pools DMA (medido):**
+- `pool_size_dma` = 4 MiB, `pool_size_kernel` = 2 MiB y `pool_size_dma32` = 2 MiB: **8 MiB en total**. El pool `GFP_DMA` se duplicó.
+- Encaja con lo que corrige 0828: el cargador MPD pide sus segmentos con `GFP_DMA` atómico, y los pools nunca se encogen.
+- El techo del ahorro de `cpool512k` es de unos **6,5 MiB** (8 → 1,5), no los 4,5 estimados en R8.2.
+
+**Slab:** este kernel no tiene `/proc/slabinfo` (`CONFIG_SLUB_DEBUG` desactivado), así que los 24,5 MB de Slab no se pueden repartir por caché. r9 añade `CONFIG_SLUB_DEBUG=y` (sin depuración activa) solo a la variante `pageowner`.
+
+### R9.3 CPU e interrupciones
+
+- **Todas** las IRQ de hardware (eth0, eth1 y las dos radios: CE, anillos DP y `DP_EXT_IRQ`) se atienden en la CPU0.
+- Desde el arranque, TASKLET suma 1 062 633 en la CPU0 y 0 en la CPU1; NET_RX, 396 933 frente a 63 773. La CPU1 solo recibe trabajo por RPS (`rps_cpus` = 2 en eth0/eth1).
+- `cpufreq`: una sola frecuencia disponible, 1 008 000 kHz (schedutil). No hay escalado que ajustar.
+- r9 añade `rd28-irqaffinity show|split|reset`, solo en tiempo de ejecución y sin uso por defecto. `split` lleva las IRQ de la QCN6122 (GIC 448–460) a la CPU1.
+- Con 0 clientes **no se puede medir** el efecto sobre el throughput: es una prueba A/B para el HANDOFF.
+- También se vio `ath11k b00a040.wifi: tx completion for unknown msdu_id 0` (dos veces en 3 h, radio de 5 GHz).
+
 ## R8. Investigación de memoria y rendimiento; compilación de medida r8
 
 r7 resolvió el arranque. Con el perfil lowmem funcionan las dos radios (HE80 MCS11, 1200,9 Mbps de enlace). Quedan tres problemas medidos por Qwen:
@@ -41,8 +127,8 @@ Las regiones `q6_*`, `m3_*` y `etr` de stock están **dentro** de `q6_mem_region
 
 **Pools DMA** (verificado en el código de 6.18, `kernel/dma/pool.c` y `direct.c`):
 
-- `coherent_pool=` dimensiona **tres** pools atómicos: kernel, DMA y DMA32. Con 2M son 6 MiB preasignados, que pueden crecer; con 512K, 1,5 MiB.
-- El techo del ahorro es de 4,5 MiB, una **estimación**. `rd28-memsnap` muestra las líneas `DMA: preallocated …` y `/sys/kernel/debug/dma_pools/*`.
+- `coherent_pool=` dimensiona **tres** pools atómicos: kernel, DMA y DMA32. Con 2M son 6 MiB preasignados, que pueden crecer (medido en r7: el pool DMA creció a 4 MiB, 8 MiB en total; ver R9.2); con 512K, 1,5 MiB.
+- El techo del ahorro era de 4,5 MiB según el arranque; con el pool DMA medido a 4 MiB es de unos 6,5 MiB (R9.2). `rd28-memsnap` muestra las líneas `DMA: preallocated …` y `/sys/kernel/debug/dma_pools/*`.
 - 512K solo es seguro con **0828**. El parche 0812 de OpenWrt (cargador MPD) pide los segmentos del firmware Q6 con `GFP_DMA` sin `__GFP_DIRECT_RECLAIM`, y `dma_direct_alloc()` los saca del pool atómico.
 - **0828** (`patches/cpool/`) los pide con `GFP_KERNEL`:
   - aplica sobre 6.18.67 + 0805 + 0812;
@@ -104,7 +190,7 @@ El CI comprueba en cada variante que su cambio está presente y que no se ha col
 ### R8.6 Throughput de 35 Mbps: aislar antes de optimizar
 
 - La prueba bridged iPhone → PC no separa radio, CPU y switch.
-- El tráfico LAN↔LAN lo conmuta el YT9215 sin pasar por la CPU. Para cargar la CPU hace falta WAN (eth0) ↔ LAN, o Wi‑Fi ↔ cable.
+- El tráfico LAN↔LAN lo conmuta el YT9215 sin pasar por la CPU. Para cargar la CPU hace falta WAN ↔ LAN enrutado (en r9 la WAN es una boca del switch; ver R9.1), o Wi‑Fi ↔ cable.
 - `rd28-irqwatch N` da durante la prueba:
   - el % de CPU por núcleo (usr/sys/irq/softirq);
   - el delta de cada IRQ por CPU, para ver si las de ath11k y la ethernet caen todas en la CPU0;
@@ -116,7 +202,7 @@ El CI comprueba en cada variante que su cambio está presente y que no se ha col
 
 - **LuCI 403:** es la respuesta normal sin sesión, con cabecera `X-LuCI-Login-Required: yes` y el formulario de login, comprobado en la imagen r7. `rd28-diag` lo distingue de un 403 real.
 - **Wake-on-LAN:** `etherwake` + `luci-app-wol` (es) en r8.
-- **Tailscale:** el feed fijado trae 1.106.4, compilado con `ts_include_cli` y varios `ts_omit_*`. Es un binario Go de decenas de MB en flash, y su RSS en marcha es comparable a todo el `MemAvailable` medido hoy. **No entra en r8**; solo `kmod-tun`. Se reevaluará cuando `MemAvailable` en reposo quede estable con margen.
+- **Tailscale:** el feed fijado trae 1.106.4, compilado con `ts_include_cli` y varios `ts_omit_*`. Es un binario Go de decenas de MB en flash; su consumo frente a la RAM libre **no está medido en squashfs** (R9.2). **No entra en r8**; solo `kmod-tun`. Se reevaluará cuando `MemAvailable` en reposo quede estable con margen.
 - **`nand.sh` con `CI_UBIPART=rootfs_1`** (revisado en el árbol fijado): `nand_upgrade_prepare_ubi` borra y recrea `kernel`, `rootfs` y `rootfs_data` **solo** en el UBI de `rootfs_1`; si `ubiattach` falla, `ubiformat` también actúa solo sobre esa mtd. La ranura de stock (`rootfs`, mtd18) no se toca. Además, la protección de `platform.sh` rechaza el sysupgrade si la ranura de destino contiene `ubi_rootfs` o no está adjunta.
 - **Rama NSS:** `claude/rd28-nss`, documentada en `docs/RD28_NSS_PLAN.md` de esa rama.
 
