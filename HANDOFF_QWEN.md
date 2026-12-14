@@ -1,134 +1,92 @@
-# HANDOFF para Qwen — Xiaomi RD28 (AX3000 NE) / OpenWrt r6
+# HANDOFF para Qwen — Xiaomi RD28 / OpenWrt r7 (compilación de DIAGNÓSTICO)
 
-**Desarrollo y compilación:** Claude (rama `claude/rd28-mainline`). **Pruebas físicas:** Qwen.
+**Desarrollo:** Claude (rama `claude/rd28-mainline`). **Pruebas físicas:** Qwen.
 
-> **Estado tras r5 (verificado por Qwen el 14/12):**
-> - r5 arranca desde `rootfs_1` con `flag_last_success=1`.
-> - Funcionan Ethernet (`eth0` + YT9215 `lan1`–`lan5`), SSH, LuCI y Linux 6.18.67 arm64.
-> - No hay arranque seguro (`authenticate=0`).
-> - El Wi‑Fi caía porque los BDF eran de layout 2.5.
->
-> r6 corrige el Wi‑Fi, el arranque permanente y la IP. **Nada de r6 se ha probado aún en el router.**
+> **Estado:**
+> - r5 arrancó (Ethernet/SSH/LuCI OK; el Wi‑Fi abortaba por los BDF 2.5).
+> - r6 **no arrancó**: Ethernet nunca subió y U-Boot volvió a stock tras varios intentos.
+> - r7 **no es una versión de uso**: sirve para averiguar qué tumba r6 sin dejar de tener SSH.
 
-## Release a probar: `rd28-20261214-r6`
+## Release a probar: `rd28-20261214-r7`
 
-https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/tag/rd28-20261214-r6
+<!-- R7_RELEASE_TABLE -->
 
-| Archivo | Uso | SHA256 |
-|---|---|---|
-| [`…-initramfs-uImage.itb`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r6/openwrt-qualcommax-ipq50xx-xiaomi_rd28-initramfs-uImage.itb) | TFTP (solo con UART) | `6de60a7dc3a68e7bd72a59b35200bec6a4ce19a23dc90d7f14e9a87bdfce1849` |
-| [`…-initramfs-factory.ubi`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r6/openwrt-qualcommax-ipq50xx-xiaomi_rd28-initramfs-factory.ubi) | Prueba en RAM desde `rootfs_1` (sección 2) | `b72b95b3c1a183f912b11ce100bba342b80134bcc292df59e010f348ba42287a` |
-| [`…-squashfs-sysupgrade.bin`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r6/openwrt-qualcommax-ipq50xx-xiaomi_rd28-squashfs-sysupgrade.bin) | Instalación permanente desde la RAM (sección 3) | `523d815945ce9a6510595c56895bf204ad854bb270e018a82d4fe9c4f417bb32` |
-| [`…-squashfs-factory.ubi`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r6/openwrt-qualcommax-ipq50xx-xiaomi_rd28-squashfs-factory.ubi) | Alternativa: `ubiformat` directo de `rootfs_1` desde stock | `120fb1368acd33e4d3239012c429ccc3cf3dcf81f85ef440669da2a8e4ad1628` |
+## 1. Qué sabemos del fallo de r6 (análisis offline)
 
-- **Revisiones:** OpenWrt `c3911edfb70a827f6bd136573628031ef2217b5d` (6.18.67); packages `2cdd2134…`; luci `87d7143d…`. Workflow run 49226260040; [registro completo](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r6/build.log.xz).
-- **Verificado por el CI dentro de la imagen:**
-  - los 8 BDF (`board-2.bin`/`board.bin` de IPQ5018, QCN6122 y candidatos c1/c2) con esquema 0x45c = 00 y XOR16 = 0xFFFF, idénticos a los generados;
-  - driver YT92xx en el kernel;
-  - IP 192.168.50.1 en `99-lan-ip` y en el failsafe;
-  - protección de ranura presente, sin borrado de volúmenes de stock.
+- r5 y r6 tienen el **mismo kernel** (FIT del sysupgrade idéntico byte a byte), el **mismo DTB**, la misma configuración FIT y los mismos bootargs.
+- En la configuración solo cambian las opciones de IP de preinit.
+- En el sistema de archivos cambian los BDF convertidos, `rd28-bootcheck` (START=99, muy tarde), `rd28-bdf` y `platform.sh` (este solo actúa en un sysupgrade).
+- En r5 ath11k se cargaba a los ~16 s y el Q6 **abortaba al leer el BDF 2.5**, así que nunca se reservaban los anillos DMA del Wi‑Fi. En r6, con BDF 2.7 válidos, ath11k **sigue adelante** antes de que netifd levante Ethernet (~23 s).
+- **Hipótesis principal:** falta de memoria o cuelgue al inicializar las dos radios en 183 MB (con el rootfs del initramfs en RAM). Un oops provoca un pánico y un reinicio en 1 s (`CONFIG_PANIC_ON_OOPS=y`, `PANIC_TIMEOUT=1`), lo que explica los varios intentos y la vuelta a stock.
 
-## 0. Reglas
+## 2. Qué trae r7
 
-1. **No escribas nunca** en `0:sbl1`, `0:mibib`, `0:bootconfig*`, `0:qsee*`, `0:devcfg*`, `0:cdt*`, `0:appsbl*`, `0:art`, `0:training`, `bdata`. Solo se escriben `rootfs_1` (mtd19) y el entorno de U-Boot.
-2. **El selector de ranura es `flag_last_success`** (U-Boot lo lee como `os_idx`): `0` = `rootfs` (stock), `1` = `rootfs_1` (OpenWrt). `flag_boot_rootfs` **no** elige ranura; U-Boot lo sobrescribe con la ranura que arrancó. (El HANDOFF de r4/r5 estaba mal en este punto.)
-3. Entorno de U-Boot de **copia única** (`0:appsblenv`, 0x10000): escríbelo con alimentación estable y solo lo necesario.
-4. **IP por defecto de r6: 192.168.50.1** (LAN y failsafe). El PC, en 192.168.50.x.
-5. **Privacidad:** no publiques ART, `bdata`, el entorno de U-Boot, MAC, número de serie, `rand_key` ni contraseñas Wi‑Fi.
-6. Contraseña root del router: cámbiala (quedó en el historial público).
-7. Shell inversa / "stager" del firmware de stock: elimínala al terminar las pruebas.
+| | `noload` (control) | `diag` | `lowmem` |
+|---|---|---|---|
+| Base | r6 (BDF 2.7, IP 192.168.50.1, bootcheck, protección de ranura) | igual | igual |
+| Kernel y DTB | **idénticos a r6** | + pstore y ramoops | + pstore y ramoops |
+| ath11k al arrancar | **NO se carga** | **NO se carga** | **NO se carga** |
+| Carga manual | `rd28-wifi-load` | `rd28-wifi-load` | `rd28-wifi-load` |
+| Parche LKML de anillos DMA reducidos (<256 MiB de RAM) | no | no | **sí** (TX completion 32768→2048, RXDMA 4096→1024, monitor 1024/4096/2048→512/128/128) |
+| pstore/ramoops (1 MiB al final de la RAM) | no | sí | sí |
+| `earlycon` (mensajes por UART desde el primer instante) | no | sí | sí |
 
-## 1. Qué cambia en r6
+Herramientas nuevas: `rd28-wifi-load` (carga ath11k y registra la memoria cada 5 s y el `dmesg`, también en pstore) y `rd28-diag` (flags, memoria, módulos y lo que pstore guardó del arranque anterior).
 
-| Tema | r5 | r6 |
-|---|---|---|
-| BDF 2,4 GHz (IPQ5018) | Stock 2.5 sin convertir | Convertido a 2.7: solo byte de esquema 0x45c 03→00 y checksum 0x0A. Es la misma regla que la herramienta de ADCDS, y reproduce byte a byte el PR #161 a partir del stock del RD03v2 |
-| BDF 5 GHz (QCN6122) | Stock 2.5 sin convertir | **c1** (por defecto): esquema y checksum. Las filas de potencia del RD28 **ya** tienen las 14 columnas, así que no se toca ningún valor de potencia. **c2** (alternativa): c1 más los huecos de la tabla de 0x2760 rellenados con valores propios del RD28 (máximo de stock respetado) |
-| Calibración individual | ART | ART (sin cambios; nunca se publica) |
-| Arranque permanente | `sysupgrade` bloqueado en initramfs | `sysupgrade` permitido si la ranura de destino **no** contiene el `ubi_rootfs` de stock; nunca borra volúmenes de stock |
-| Ranura A/B | Nada marcaba el arranque como correcto | `rd28-bootcheck` (START=99) hace lo mismo que el `boot_check` de stock: `flag_boot_success=1`, contadores `flag_try_*` a 0 y, ya instalado, `flag_last_success` = ranura arrancada |
-| IP | 192.168.1.1 | **192.168.50.1** (LAN por defecto y failsafe) |
+## 3. Reglas (sin cambios)
 
-## 2. Prueba en RAM de r6 (sin instalación permanente)
+1. **Ranura stock intacta:** solo se escribe `rootfs_1` (mtd19). Selector: `flag_last_success` (0 = stock, 1 = OpenWrt).
+2. **No instales de forma permanente** (sin sysupgrade) mientras no se resuelva el fallo de r6.
+3. IP de r7: **192.168.50.1** (LAN y failsafe).
+4. No publiques ART, `bdata`, el entorno, MAC, número de serie ni contraseñas.
 
-Igual que con r5, pero con la imagen r6:
+## 4. Procedimiento de prueba (en este orden)
+
+### Paso A — arranque de `diag` (sin Wi‑Fi)
 
 ```sh
-# En stock (ranura rootfs activa, flag_last_success=0):
-ubiformat /dev/mtd19 -y -f /tmp/openwrt-qualcommax-ipq50xx-xiaomi_rd28-initramfs-factory.ubi
-nvram set flag_last_success=1
-nvram set flag_boot_rootfs=1
-nvram commit
-reboot
+# En stock:
+ubiformat /dev/mtd19 -y -f /tmp/openwrt-qualcommax-ipq50xx-xiaomi_rd28-diag-initramfs-factory.ubi
+nvram set flag_last_success=1; nvram set flag_boot_rootfs=1; nvram commit; reboot
 ```
 
-Acceso: `ssh root@192.168.50.1`. En initramfs **todos** los puertos están en la LAN.
+- **Esperado:** Ethernet y `ssh root@192.168.50.1` como en r5. Entrega `ssh root@192.168.50.1 rd28-diag > diagA.txt`.
+- Comprueba también: `logread | grep rd28-bootcheck` y `fw_printenv | grep flag_`. Después del arranque debe quedar `flag_boot_success=1` y `flag_try_sys2_failed=0`; r5 dejó un 1 pendiente. Es la **primera escritura** de OpenWrt en el entorno de U-Boot; si el registro dice "nothing written", avisa antes del paso B.
+- Si r7‑diag **no** arranca, flashea **`noload`** (mismo paso A con el archivo `-noload-`):
+  - si `noload` arranca, el culpable es un cambio de diagnóstico (pstore, ramoops o `earlycon`);
+  - si tampoco arranca, el problema no es ath11k y hace falta UART (sección 5).
 
-### 2.1 Wi‑Fi: comprobación segura antes de emitir
+### Paso B — cargar el Wi‑Fi a mano (BDF c1), con la salida en el PC
 
 ```sh
-dmesg | grep -iE "ath11k|q6|err_smem|ANTENNA|board"
-rd28-bdf status
-iw phy | grep -E "Wiphy|MHz.*dBm"      # potencias máximas por canal ANTES de activar ningún AP
-iw reg get
-free; cat /proc/meminfo | head -5     # memoria con las dos radios levantadas
+ssh root@192.168.50.1 'rd28-wifi-load' | tee diagB-c1.txt
 ```
 
-- **Si no hay `err_smem_ver` y aparecen dos `phy`:** el BDF c1 funciona. Compara las potencias de `iw phy` con las de stock (`iwconfig`/`wlanconfig` en stock). Solo si son coherentes, activa el Wi‑Fi en LuCI (país `BO` ya configurado) y prueba los canales 1/6/11 y 36/149/157/161/165.
-- **Si vuelve `err_smem_ver` o `ANTENNACHAIN_AXIS_Z`:** anota de qué radio (`wlan0`/`wlan1`) y prueba c2. En initramfs los cambios se pierden al reiniciar, así que la prueba de c2 se hace mejor tras la instalación permanente (sección 3), con `rd28-bdf c2 && reboot`.
-- Entrega el `dmesg` completo en cualquier caso.
+- **Si termina bien:** entrega `diagB-c1.txt` (memoria antes y después, `iw phy` con las potencias). **No actives ningún AP** hasta comparar las potencias con las de stock.
+- **Si la sesión se corta:** `rd28-wifi-load` activa `vm.panic_on_oom=1`, así que un OOM se convierte en pánico, queda en pstore y el equipo se reinicia en caliente en 1 s. Espera a que OpenWrt vuelva y entrega `ssh root@192.168.50.1 rd28-diag > diagB-c1-pstore.txt`; pstore debería mostrar el pánico, el OOM o el oops, y las muestras de memoria por segundo (`rd28-mem`).
+- **Cada fallo consume un intento del U-Boot.** Si la escritura de bootcheck del paso A no funcionó, o si los fallos se repiten, U-Boot puede volver a **stock** en lugar de a OpenWrt. Eso es seguro: repite el paso A.
+- Si se queda colgado sin reiniciar más de 2 minutos, apaga y enciende. pstore puede perderse con el corte de corriente.
 
-### 2.2 Memoria (evaluación de smallbuffers)
+### Paso C — según el resultado de B
 
-Con las dos radios levantadas y un cliente conectado a cada banda, entrega:
-- `free`;
-- `MemAvailable`;
-- `cat /proc/slabinfo | sort -k3 -n | tail -15` (si existe).
+| Resultado de B | Siguiente prueba |
+|---|---|
+| Error `err_smem_ver` o `ANTENNACHAIN` | **arranque limpio** (sin ath11k cargado): `rd28-bdf c2` y después `rd28-wifi-load`. No uses `rmmod` tras un fallo del Q6. En initramfs el cambio a c2 se pierde al reiniciar, así que repítelo en cada arranque |
+| OOM o reinicio sin aviso | flashear la variante **lowmem** (paso A con el archivo `-lowmem-`) y repetir B |
+| Todo bien | medir la memoria con clientes conectados (umbral: `MemAvailable` ≥ 25 MB) |
 
-**Umbral:** si `MemAvailable` baja de 25 MB en la instalación permanente, o aparece `Out of memory`, r7 aplicará el modo de memoria 2 y/o buffers reducidos.
+### Paso D — volver a stock
 
-## 3. Instalación permanente (pivote + sysupgrade, como ADCDS)
+`fw_setenv flag_last_success 0 && fw_setenv flag_boot_rootfs 0 && reboot`. Si OpenWrt no arranca, U-Boot vuelve solo.
 
-Requisitos: la sección 2 arrancó bien desde `rootfs_1`, y `cat /proc/cmdline` contiene `ubi.mtd=rootfs_1`.
+## 5. UART (diagnóstico temprano)
 
-```sh
-# Desde el initramfs r6 en RAM (rootfs_1 contiene solo el volumen "kernel"):
-cd /tmp && wget/scp ... openwrt-qualcommax-ipq50xx-xiaomi_rd28-squashfs-sysupgrade.bin
-sha256sum openwrt-*-squashfs-sysupgrade.bin           # comparar con la release
-sysupgrade -T openwrt-*-squashfs-sysupgrade.bin        # debe pasar sin errores
-sysupgrade -n -v openwrt-*-squashfs-sysupgrade.bin
-```
-
-- La protección de r6 **rechaza** el sysupgrade si la ranura de `ubi.mtd=` contiene `ubi_rootfs` (stock) o no está adjunta. **No uses `-F`.**
-- Tras el reinicio, U-Boot sigue con `flag_last_success=1` → `rootfs_1` → OpenWrt squashfs.
-- Comprueba:
-  - `cat /proc/cmdline`: `ubi.mtd=rootfs_1 … root=/dev/ubiblock0_1`;
-  - `mount | grep -E " / |overlay"`;
-  - `ubinfo -a`: volúmenes `kernel`, `rootfs`, `rootfs_data`;
-  - `logread | grep rd28-bootcheck`;
-  - `fw_printenv | grep flag_`.
-- **Persistencia:** 5 `reboot` y 3 ciclos de apagado. En cada uno anota `ubi.mtd=` y `fw_printenv | grep flag_`. Debe seguir en `rootfs_1` con `flag_boot_success=1` y los contadores a 0.
-
-## 4. Recuperación
-
-1. **Desde OpenWrt a stock:** `fw_setenv flag_last_success 0 && fw_setenv flag_boot_rootfs 0 && reboot`.
-2. **Si OpenWrt no llega a marcar el arranque:** el U-Boot de stock cuenta el fallo y vuelve a `rootfs`. Es el mecanismo "Boot failure detected", ya demostrado el 13/12.
-3. **Restaurar `rootfs_1`** desde la copia verificada `rootfs_1_mtd19.bin`, desde stock: `ubiformat /dev/mtd19 -y -f rootfs_1_mtd19.bin`.
-4. **Recuperación oficial de Xiaomi:** `miwifi_rd28_firmware_320ae_1.0.153_INT.bin` (ya verificada).
-
-## 5. Pruebas funcionales (instalación permanente)
-
-- [ ] LuCI en español en http://192.168.50.1; DHCP 192.168.50.100–249; DNS
-- [ ] WAN en `eth0` (DHCP y PPPoE); mapa de jacks: qué jack es `eth0` y cuáles `lanX`
-- [ ] Cortafuegos y redirección de un puerto
-- [ ] WireGuard (`wg0`) con un cliente
-- [ ] Wi‑Fi 2,4 y 5 GHz: asociación, rendimiento, `iw reg get` = BO, canales 149–165
-- [ ] Persistencia de configuración y de ranura (sección 3)
-- [ ] `apk update` e instalación de un paquete
-- [ ] LED (azul en marcha, naranja al arrancar); polaridad
+- 115200 8N1, **3,3 V TTL** (no uses RS‑232 ni 5 V). GND, TX y RX; **no conectes VCC**.
+- En stock la consola está en `serial@78af000` (GPIO 20/21), y el entorno tiene `uart_en=1` y `bootdelay=5`.
+- r7 añade `earlycon`: los mensajes del kernel salen por UART desde el inicio, incluido el pánico.
+- Abrir el equipo y localizar los pads de UART es una operación física. Hazla solo si el usuario lo autoriza; no hace falta soldar si se usan puntas o pines a presión.
+- Captura completa desde el encendido: `U-Boot … bootmiwifi … Starting kernel … [ 0.000000] … hasta el fallo`.
 
 ## 6. Qué devolver (en local)
 
-1. `dmesg` y `logread` completos de la sección 2 y de la 3.
-2. `iw phy`, `iw reg get`, potencias de stock para comparar, memoria (2.2) y `rd28-bdf status`.
-3. Las salidas de `fw_printenv | grep flag_` de cada reinicio de la prueba de persistencia.
+`diagA.txt`, `diagB-*.txt`, los volcados de pstore (`/tmp/rd28-pstore/*`) y, si existe, el registro UART completo.

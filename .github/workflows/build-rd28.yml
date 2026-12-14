@@ -20,6 +20,8 @@ on:
       - "config/**"
       - "files/**"
       - "firmware/**"
+      - "patches/**"
+      - "RELEASE"
 
 permissions:
   contents: write
@@ -43,6 +45,15 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        # noload: control = r6 with only the ath11k autoload removed (same kernel/DTB as r6)
+        # diag:   noload + pstore/ramoops + earlycon
+        # lowmem: diag + LKML ath11k low-memory DP ring profile (patches/lowmem)
+        variant: [noload, diag, lowmem]
+    env:
+      RD28_VARIANT: ${{ matrix.variant }}
 
     steps:
       - name: Free disk space
@@ -105,6 +116,7 @@ jobs:
         run: |
           python3 scripts/apply-rd28.py openwrt "$GITHUB_WORKSPACE"
           rsync -a files/ openwrt/files/
+          echo "$(tr -d '[:space:]' < RELEASE)-$RD28_VARIANT" > openwrt/files/etc/rd28-variant
           # ath11k board data (generic stock BDFs -> board-2.bin, variant Xiaomi-RD28)
           python3 scripts/make-board2.py firmware/xiaomi_rd28 openwrt/files | tee logs/board2.txt
           sha256sum openwrt/files/lib/firmware/ath11k/*/hw1.0/board*.bin > logs/board2.sha256
@@ -137,7 +149,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: openwrt/dl
-          key: dl-${{ env.OPENWRT_REF }}-${{ env.CONFIG_HASH }}
+          key: dl-${{ env.OPENWRT_REF }}-${{ matrix.variant }}-${{ env.CONFIG_HASH }}
           restore-keys: |
             dl-${{ env.OPENWRT_REF }}-
             dl-
@@ -146,7 +158,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /home/runner/.ccache
-          key: ccache-${{ env.OPENWRT_REF }}-${{ github.run_id }}
+          key: ccache-${{ env.OPENWRT_REF }}-${{ matrix.variant }}-${{ github.run_id }}
           restore-keys: |
             ccache-${{ env.OPENWRT_REF }}-
             ccache-
@@ -191,6 +203,12 @@ jobs:
           ls -l /tmp/rd28.dtb
           dtc -I dtb -O dts /tmp/rd28.dtb -o "$GITHUB_WORKSPACE/logs/ipq5018-rd28.decompiled.dts" 2>/dev/null
           grep -q 'motorcomm,yt9215' "$GITHUB_WORKSPACE/logs/ipq5018-rd28.decompiled.dts"
+          if [ "$RD28_VARIANT" = noload ]; then
+            ! grep -qE 'ramoops|earlycon' "$GITHUB_WORKSPACE/logs/ipq5018-rd28.decompiled.dts" || { echo "::error::noload must keep r6's DTB"; exit 1; }
+          else
+            grep -q 'compatible = "ramoops"' "$GITHUB_WORKSPACE/logs/ipq5018-rd28.decompiled.dts"
+            grep -q 'earlycon' "$GITHUB_WORKSPACE/logs/ipq5018-rd28.decompiled.dts"
+          fi
           echo "DTS pre-check OK"
 
       - name: Build firmware (verbose log)
@@ -236,13 +254,14 @@ jobs:
           # Extract only what is checked; tolerate unsquashfs warnings, the file checks below decide
           unsquashfs -q -n -d /tmp/su/root-x /tmp/su/sysupgrade-"$DEVICE"/root \
             lib/firmware/ath11k etc/board.d lib/upgrade etc/uci-defaults etc/hotplug.d \
-            etc/init.d usr/sbin usr/share/rd28-bdf lib/preinit >/dev/null 2>&1 || true
+            etc/init.d usr/sbin usr/share/rd28-bdf lib/preinit etc/modules.d etc/rd28-variant >/dev/null 2>&1 || true
           RX=/tmp/su/root-x
           ( cd "$RX" && sha256sum lib/firmware/ath11k/*/hw1.0/board*.bin ) | tee "$GITHUB_WORKSPACE/logs/image-board2.sha256"
           ( cd "$GITHUB_WORKSPACE/openwrt/files" && sha256sum lib/firmware/ath11k/*/hw1.0/board*.bin ) > /tmp/expected-board2
           diff /tmp/expected-board2 "$GITHUB_WORKSPACE/logs/image-board2.sha256" || { echo "::error::board-2.bin in image differs from generated one"; exit 1; }
           for f in etc/uci-defaults/90-rd28-bolivia etc/hotplug.d/ieee80211/90-rd28-country \
-                   etc/init.d/rd28-bootcheck usr/sbin/rd28-bdf; do
+                   etc/init.d/rd28-bootcheck usr/sbin/rd28-bdf usr/sbin/rd28-wifi-load usr/sbin/rd28-diag \
+                   etc/rd28-variant; do
             [ -e "$RX/$f" ] || [ -e "$RX/rom/$f" ] || { echo "::error::$f missing from rootfs"; exit 1; }
           done
           grep -q "xiaomi,rd28" "$RX/etc/board.d/02_network" || { echo "::error::02_network lacks RD28"; exit 1; }
@@ -252,6 +271,28 @@ jobs:
           # Check the objects, not symbol names (OpenWrt renamed the symbol once already)
           [ -f "$KDIR/drivers/net/dsa/yt921x.o" ] || { echo "::error::YT92xx switch driver not built into the kernel"; exit 1; }
           [ -f "$KDIR/net/dsa/tag_yt921x.o" ] || { echo "::error::YT921x tag driver not built"; exit 1; }
+          # r7: ath11k must not be loaded at boot; pstore must be in the kernel
+          ls "$RX/etc/modules.d" | tee "$GITHUB_WORKSPACE/logs/modules.d.txt"
+          if ls "$RX/etc/modules.d" | grep -qi ath11k; then echo "::error::ath11k still auto-loads"; exit 1; fi
+          if [ "$RD28_VARIANT" = noload ]; then
+            # Control: kernel FIT must be byte-identical to r6's
+            K=$(tar -xOf "$TARGET_DIR"/*-"$DEVICE"-squashfs-sysupgrade.bin sysupgrade-"$DEVICE"/kernel | sha256sum | cut -d' ' -f1)
+            echo "kernel FIT sha256: $K"
+            [ "$K" = "927628b1d463f5987466e9abeaa3ee6185417f06734e62279d2023c4c72499ed" ] || echo "::warning::noload kernel differs from r6 ($K)"
+          else
+            for sym in CONFIG_PSTORE CONFIG_PSTORE_RAM CONFIG_PSTORE_CONSOLE CONFIG_PSTORE_PMSG; do
+              grep -qx "$sym=y" "$KDIR/.config" || { echo "::error::$sym not set"; exit 1; }
+            done
+          fi
+          DPC=$(find build_dir -path '*backports-*/drivers/net/wireless/ath/ath11k/dp.c' | head -n1)
+          [ -n "$DPC" ] || { echo "::error::built ath11k dp.c not found"; exit 1; }
+          echo "ath11k source: $DPC"
+          if [ "$RD28_VARIANT" = lowmem ]; then
+            grep -q ath11k_dp_profile_low_mem "$DPC" || { echo "::error::lowmem patch not in the built ath11k"; exit 1; }
+          else
+            ! grep -q ath11k_dp_profile_low_mem "$DPC" || { echo "::error::lowmem patch leaked into $RD28_VARIANT"; exit 1; }
+          fi
+          grep -qx "$(tr -d '[:space:]' < "$GITHUB_WORKSPACE/RELEASE")-$RD28_VARIANT" "$RX/etc/rd28-variant"
           grep -q "192.168.50.1" "$RX/etc/board.d/99-lan-ip" || { echo "::error::default LAN IP not set"; exit 1; }
           grep -qE '^pi_ip="?192\.168\.50\.1"?$' "$RX/lib/preinit/00_preinit.conf" || { echo "::error::failsafe IP not set"; exit 1; }
           grep -q "RD28: cannot verify target slot" "$RX/lib/upgrade/platform.sh" || { echo "::error::slot guard missing"; exit 1; }
@@ -285,12 +326,16 @@ jobs:
         if: always()
         run: |
           mkdir -p out
-          cp openwrt/"$TARGET_DIR"/*"$DEVICE"* out/ 2>/dev/null || true
-          cp openwrt/"$TARGET_DIR"/*.manifest out/ 2>/dev/null || true
+          for f in openwrt/"$TARGET_DIR"/*"$DEVICE"*; do
+            [ -f "$f" ] || continue
+            cp "$f" "out/$(basename "$f" | sed "s/-$DEVICE-/-$DEVICE-$RD28_VARIANT-/; s/-$DEVICE\./-$DEVICE-$RD28_VARIANT./")"
+          done
           cp openwrt/"$TARGET_DIR"/config.buildinfo openwrt/"$TARGET_DIR"/feeds.buildinfo \
              openwrt/"$TARGET_DIR"/version.buildinfo out/ 2>/dev/null || true
           cp logs/revisions.txt out/ 2>/dev/null || true
-          ( cd out && ls *"$DEVICE"* >/dev/null 2>&1 && sha256sum *"$DEVICE"* > sha256sums.txt && cat sha256sums.txt ) || true
+          cp openwrt/"$TARGET_DIR"/config.buildinfo "out/config-$RD28_VARIANT.buildinfo" 2>/dev/null || true
+          ( cd out && ls *"$DEVICE"* >/dev/null 2>&1 && sha256sum *"$DEVICE"* > "sha256sums-$RD28_VARIANT.txt" && cat "sha256sums-$RD28_VARIANT.txt" ) || true
+          [ -f logs/build.log ] && xz -T0 -6 -c logs/build.log > "out/build-$RD28_VARIANT.log.xz" || true
           for f in logs/*.log; do [ -f "$f" ] && xz -T0 -k -6 "$f"; done
           du -sh out logs || true
 
@@ -298,7 +343,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: rd28-images-${{ github.run_number }}
+          name: rd28-images-${{ matrix.variant }}-${{ github.run_number }}
           path: out/
           if-no-files-found: warn
           retention-days: 30
@@ -307,7 +352,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: rd28-logs-${{ github.run_number }}
+          name: rd28-logs-${{ matrix.variant }}-${{ github.run_number }}
           path: |
             logs/*.xz
             logs/*.txt
@@ -319,25 +364,49 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+  release:
+    needs: build
+    # Publish whichever variants built: one failing variant must not withhold the others
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.inputs.publish_release == 'true') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout RD28 sources
+        uses: actions/checkout@v4
+
+      - name: Download both variants
+        uses: actions/download-artifact@v4
+        with:
+          pattern: rd28-images-*-${{ github.run_number }}
+          path: out
+          merge-multiple: true
+
       - name: Publish pre-release
-        if: success() && (github.event_name == 'push' || github.event.inputs.publish_release == 'true')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="rd28-$(date -u +%Y%m%d)-$(tr -d '[:space:]' < "$GITHUB_WORKSPACE/RELEASE")"
+          ls -la out
+          VARIANTS=""
+          for v in noload diag lowmem; do [ -s "out/sha256sums-$v.txt" ] && VARIANTS="$VARIANTS $v"; done
+          [ -n "$VARIANTS" ] || { echo "::error::no variant built"; exit 1; }
+          echo "publishing:$VARIANTS"
+          TAG="rd28-$(date -u +%Y%m%d)-$(tr -d '[:space:]' < RELEASE)"
           if gh release view "$TAG" >/dev/null 2>&1; then TAG="$TAG-b${{ github.run_number }}"; fi
-          OWSHORT=$(git -C openwrt rev-parse --short=12 HEAD)
           {
-            echo "Xiaomi RD28 (AX3000 NE) - OpenWrt main @ ${OWSHORT} - UNTESTED ON HARDWARE"
+            echo "Xiaomi RD28 (AX3000 NE) - DIAGNOSTIC BUILD - UNTESTED ON HARDWARE"
             echo
-            echo "Read HANDOFF_QWEN.md before flashing anything. Test the initramfs image first."
+            echo "Variants built:$VARIANTS"
+            echo "noload = r6 with ath11k not auto-loaded (control, same kernel/DTB as r6);"
+            echo "diag = noload + pstore/ramoops + earlycon; lowmem = diag + LKML ath11k low-memory DP rings."
+            echo "Read HANDOFF_QWEN.md first."
             echo
             echo '```'
             cat out/revisions.txt
             echo
-            cat out/sha256sums.txt
+            for v in $VARIANTS; do cat "out/sha256sums-$v.txt"; done
             echo '```'
           } > notes.md
+          FILES=""
+          for v in $VARIANTS; do FILES="$FILES $(ls out/*xiaomi_rd28-$v[-.]* | tr '\n' ' ')"; done
           gh release create "$TAG" --prerelease --target "$GITHUB_SHA" \
-            --title "RD28 OpenWrt ${TAG} (sin probar en hardware)" --notes-file notes.md \
-            out/*"$DEVICE"* out/sha256sums.txt out/config.buildinfo out/revisions.txt logs/build.log.xz
+            --title "RD28 OpenWrt ${TAG} (diagnostico; sin probar en hardware)" --notes-file notes.md \
+            $FILES out/sha256sums-*.txt out/config-*.buildinfo out/revisions.txt out/build-*.log.xz

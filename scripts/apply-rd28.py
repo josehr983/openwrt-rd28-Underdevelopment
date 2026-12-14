@@ -222,4 +222,69 @@ if added:
     kcfg.write_bytes(data.encode("utf-8"))
 print(f"+ target/linux/qualcommax/ipq50xx/config-default: {syms}")
 
+# --- 8. r7 diagnostics -----------------------------------------------------------
+# Variants: noload = r6 with only the ath11k autoload removed (control: same
+# kernel and DTB as r6); diag = noload + pstore/ramoops + earlycon;
+# lowmem = diag + LKML low-memory DP ring profile for ath11k.
+import os
+variant = os.environ.get("RD28_VARIANT", "diag")
+if variant not in ("noload", "diag", "lowmem"):
+    die(f"unknown RD28_VARIANT {variant!r}")
+
+# ath11k_ahb is the only ath11k module with AUTOLOAD (ath11k comes in as its
+# dependency). Without it the radios -- and the Q6 that powers them -- stay off
+# until someone runs "rd28-wifi-load" after Ethernet and SSH are up.
+athmk = ow / "package/kernel/mac80211/ath.mk"
+insert_after(athmk, "  FILES:=$(PKG_BUILD_DIR)/drivers/net/wireless/ath/ath11k/ath11k_ahb.ko\n",
+    "  # RD28 r7 diagnostic build: AUTOLOAD removed below; load with rd28-wifi-load\n",
+    "RD28 r7 diagnostic build: AUTOLOAD removed")
+data = athmk.read_text(encoding="utf-8")
+line = "  AUTOLOAD:=$(call AutoProbe,ath11k_ahb)\n"
+if line in data:
+    assert data.count(line) == 1
+    athmk.write_bytes(data.replace(line, "").encode("utf-8"))
+    print("- package/kernel/mac80211/ath.mk: ath11k_ahb AUTOLOAD removed")
+
+data = kcfg.read_text(encoding="utf-8")
+pst = [] if variant == "noload" else ["CONFIG_PSTORE=y", "CONFIG_PSTORE_RAM=y", "CONFIG_PSTORE_CONSOLE=y",
+       "CONFIG_PSTORE_PMSG=y", "# CONFIG_PSTORE_COMPRESS is not set",
+       "# CONFIG_PSTORE_FTRACE is not set", "# CONFIG_PSTORE_BLK is not set"]
+add_lines = [l for l in pst if l not in data]
+if add_lines:
+    kcfg.write_bytes((data.rstrip("\n") + "\n" + "\n".join(add_lines) + "\n").encode("utf-8"))
+if pst:
+    print("+ target/linux/qualcommax/ipq50xx/config-default: pstore/ramoops")
+
+if variant != "noload":
+    dts = QCAX / "dts/ipq5018-rd28.dts"
+    insert_after(dts, '		bootargs-append = " root=/dev/ubiblock0_1 swiotlb=1 coherent_pool=2M',
+        ' earlycon', 'coherent_pool=2M earlycon')
+    insert_after(dts, '		stdout-path = "serial0:115200n8";\n	};\n',
+        "\n"
+        "	/*\n"
+        "	 * pstore/ramoops in the last MiB of the 256 MiB RAM: outside every\n"
+        "	 * region the OpenWrt DT reserves (TZ/U-Boot/SBL/SMEM 0x4a4-0x4ae, WCSS\n"
+        "	 * 0x4b000000-0x4e000000) and away from the 0x4e000000-0x4e100000 window\n"
+        "	 * the stock DT reserves. Survives a warm reboot (panic, oops, watchdog).\n"
+        "	 */\n"
+        "	reserved-memory {\n"
+        "		ramoops@4ff00000 {\n"
+        "			compatible = \"ramoops\";\n"
+        "			reg = <0x0 0x4ff00000 0x0 0x100000>;\n"
+        "			record-size = <0x20000>;\n"
+        "			console-size = <0x40000>;\n"
+        "			pmsg-size = <0x20000>;\n"
+        "			ecc-size = <16>;\n"
+        "		};\n"
+        "	};\n",
+        "ramoops@4ff00000")
+
+# --- 9. Variant "lowmem": LKML low-memory DP ring profile for ath11k ----------
+if variant == "lowmem":
+    src = repo / "patches/lowmem/999-ath11k-low-memory-dp-profile.patch"
+    dst = ow / "package/kernel/mac80211/patches/ath11k" / src.name
+    shutil.copyfile(src, dst)
+    print(f"+ {dst.relative_to(ow)} (variant lowmem)")
+print(f"variant: {variant}")
+
 print("RD28 integration complete.")

@@ -21,6 +21,12 @@ start() {
 		logger -t rd28-bootcheck "U-Boot env not readable, nothing written"
 		return 0
 	}
+	# Only touch an environment that is recognisably the RD28 stock U-Boot's
+	if [ "$(fw_printenv -n bootcmd 2>/dev/null)" != "bootmiwifi" ] ||
+	   [ "$(fw_printenv -n model 2>/dev/null)" != "RD28" ]; then
+		logger -t rd28-bootcheck "env is not the RD28 stock U-Boot's (bootcmd/model), nothing written"
+		return 0
+	fi
 
 	local script=/tmp/rd28-bootcheck.env
 	local booted last cmdslot rootfs_type

@@ -1,0 +1,68 @@
+#!/bin/sh
+# Xiaomi RD28 r7: load ath11k by hand, after Ethernet and SSH are up.
+#
+# Run it over SSH with the output on the PC, e.g.
+#   ssh root@192.168.50.1 'rd28-wifi-load' | tee rd28-wifi-load.txt
+# Everything is also mirrored to pstore (/dev/pmsg0): if the board panics or
+# reboots while loading, the next OpenWrt boot shows it with "rd28-diag".
+
+LOG=/tmp/rd28-wifi-load.log
+: > "$LOG"
+
+say() {
+	echo "$*" | tee -a "$LOG"
+	[ -c /dev/pmsg0 ] && echo "rd28-wifi-load: $*" > /dev/pmsg0 2>/dev/null
+}
+
+mem() {
+	say "mem[$1]: $(awk '/^(MemTotal|MemFree|MemAvailable|Slab|SUnreclaim):/{printf "%s %s kB  ", $1, $2}' /proc/meminfo)"
+}
+
+say "start $(date) uptime=$(cut -d' ' -f1 /proc/uptime)s"
+say "bdf qcn6122: $(rd28-bdf status 2>/dev/null | head -n1)"
+mem before
+
+# A plain OOM does not panic: the OOM killer would take dropbear/netifd and
+# leave the board up but unreachable, and a power cycle wipes ramoops. Make an
+# OOM panic instead, so pstore records it and the board warm-reboots in 1 s.
+echo 1 > /proc/sys/vm/panic_on_oom
+say "vm.panic_on_oom=1 (OOM -> panic -> pstore + reboot)"
+
+# 1-second memory sampler into pstore (pmsg) and the log, for fast collapses
+(
+	n=0
+	while [ $n -lt 60 ]; do
+		l="t+${n}s $(awk '/^(MemFree|MemAvailable|Slab):/{printf "%s%s ", $1, $2}' /proc/meminfo)"
+		echo "$l" >> "$LOG.mem"
+		[ -c /dev/pmsg0 ] && echo "rd28-mem: $l" > /dev/pmsg0 2>/dev/null
+		sleep 1
+		n=$((n + 1))
+	done
+) &
+SAMPLER=$!
+
+if lsmod | grep -q '^ath11k_ahb'; then
+	say "ath11k_ahb already loaded"
+else
+	sync
+	say "modprobe ath11k_ahb ..."
+	modprobe ath11k_ahb 2>&1 | tee -a "$LOG"
+fi
+
+# Watch the radios come up (or the Q6 crash) for 40 s, sampling memory
+i=0
+while [ $i -lt 8 ]; do
+	sleep 5
+	i=$((i + 1))
+	mem "+$((i * 5))s"
+	dmesg | grep -E "ath11k|remoteproc|q6v5|qcom-q6-mpd|err_smem|ANTENNA|Out of memory|oom" | tail -n 3 | while read -r l; do say "  $l"; done
+done
+
+say "--- phys: $(ls /sys/class/ieee80211 2>/dev/null | tr '\n' ' ')"
+iw phy 2>/dev/null | grep -E "^Wiphy|MHz .*dBm" | head -n 60 | tee -a "$LOG"
+say "--- dmesg (ath11k/q6/oom)"
+dmesg | grep -iE "ath11k|remoteproc|q6|smem|board|bdf|cal|oom|memory" | tee -a "$LOG"
+mem end
+kill $SAMPLER 2>/dev/null
+say "1 s memory samples:"; cat "$LOG.mem" 2>/dev/null
+say "done; full log in $LOG (and $LOG.mem)"

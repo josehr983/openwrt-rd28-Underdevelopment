@@ -1,0 +1,30 @@
+#!/bin/sh
+# Xiaomi RD28 r7: collect boot diagnostics, including what pstore/ramoops kept
+# from the previous boot (kernel panic, oops, watchdog reset, rd28-wifi-load).
+#   ssh root@192.168.50.1 'rd28-diag' > rd28-diag.txt
+
+echo "=== rd28-diag $(date) uptime=$(cut -d' ' -f1 /proc/uptime)s"
+cat /etc/openwrt_release 2>/dev/null | grep -E "DESCRIPTION|REVISION"
+echo "variant: $(cat /etc/rd28-variant 2>/dev/null || echo unknown)"
+echo "=== cmdline"; cat /proc/cmdline
+echo "=== memory"; free; grep -E "^(MemTotal|MemFree|MemAvailable|Slab|SUnreclaim|CmaTotal):" /proc/meminfo
+echo "=== U-Boot flags"; fw_printenv 2>/dev/null | grep -E "^flag_"
+echo "=== modules"; lsmod | grep -E "ath11k|mac80211|cfg80211|qrtr" || echo "(ath11k not loaded)"
+echo "=== /etc/modules.d (ath11k must be absent in r7)"; ls /etc/modules.d/ | grep -i ath || echo "(none)"
+
+echo "=== pstore (previous boot)"
+grep -q ' /sys/fs/pstore ' /proc/mounts || mount -t pstore pstore /sys/fs/pstore 2>/dev/null
+if ls /sys/fs/pstore/* >/dev/null 2>&1; then
+	mkdir -p /tmp/rd28-pstore
+	for f in /sys/fs/pstore/*; do
+		cp "$f" /tmp/rd28-pstore/ 2>/dev/null
+		echo "----- $(basename "$f") ($(wc -c < "$f") bytes)"
+		tail -n 120 "$f"
+	done
+	echo "(copied to /tmp/rd28-pstore; 'rm /sys/fs/pstore/*' clears them)"
+else
+	echo "(empty: no panic/oops recorded, or RAM lost power)"
+	dmesg | grep -iE "pstore|ramoops" | head -n 5
+fi
+
+echo "=== dmesg (errors)"; dmesg | grep -iE "error|fail|oops|panic|oom|ath11k|q6|smem" | tail -n 60

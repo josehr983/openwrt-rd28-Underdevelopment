@@ -4,6 +4,71 @@ Rama: `claude/rd28-mainline` · Base: OpenWrt `main` fijado en `c3911edfb70a827f
 
 Desde r5, el diseño se contrastó con datos reales de una unidad, extraídos por Qwen en solo lectura el 13/12/2026: el DTB en ejecución, el U-Boot, su entorno, ART, el volumen kernel y los BDF de stock. Los volcados **no** se publican; en el repositorio solo están los dos BDF genéricos (`firmware/xiaomi_rd28/`).
 
+## R7. Fallo de r6 y compilación de diagnóstico r7
+
+### R7.1 Comparación r5 / r6 (artefactos publicados y registros del CI)
+
+| Elemento | r5 | r6 | Resultado |
+|---|---|---|---|
+| Kernel (FIT del sysupgrade, sin initramfs) | `927628b1d463…` | `927628b1d463…` | **idéntico** |
+| DTB embebido | `fd0c58102c95…` (24518 B) | igual | **idéntico** |
+| Configuración FIT, carga, entrada, compresión, arquitectura | `config@mp03.3`, gzip, arm64 | igual | idéntica |
+| Bootargs (DTB + U-Boot) | igual | igual | idénticos |
+| `.config` | — | + `IMAGEOPT`, `PREINITOPT`, IP de preinit 192.168.50.1, `DEFAULT_LAN_IP_FROM_PREINIT` | solo IP |
+| Árbol OpenWrt | — | `platform.sh` (protección de ranura; solo actúa en sysupgrade) | sin efecto en el arranque |
+| Rootfs | BDF 2.5 | BDF 2.7 (+ c1/c2), `rd28-bootcheck` (S99), `rd28-bdf` | **los BDF son lo único que cambia antes de la red** |
+
+Diff real de los rootfs de los dos sysupgrade publicados (1280 frente a 1288 archivos, hash por archivo):
+- **cambian:**
+  - `board-2.bin` y `board.bin` de IPQ5018 y QCN6122;
+  - `etc/uci-defaults/90-rd28-bolivia` (habilita bootcheck);
+  - `lib/preinit/00_preinit.conf` y `etc/board.d/99-lan-ip` (IP);
+  - `lib/upgrade/platform.sh`;
+  - metadatos de `apk` (clave por compilación);
+- **se añaden:**
+  - `etc/init.d/rd28-bootcheck` y `etc/rc.d/S99rd28-bootcheck`;
+  - `usr/sbin/rd28-bdf`;
+  - `usr/share/rd28-bdf/*`.
+
+- **Conclusión:** no hay regresión de kernel, DTB, FIT ni bootargs.
+- En r5 el Q6 abortaba al leer el BDF 2.5 (`err_smem_ver`), así que ath11k nunca reservaba los anillos DMA. En r6 el BDF es válido y ath11k sigue adelante a los ~16 s, antes de netifd.
+- Con 183 MB de RAM y el rootfs del initramfs en RAM, un OOM o un oops ahí provoca un pánico y un reinicio en 1 s (`PANIC_ON_OOPS=y`, `PANIC_TIMEOUT=1`). Tras varios intentos, U-Boot vuelve a stock. Es justo lo observado.
+- **Sin UART ni pstore esto sigue siendo una hipótesis.** r7 está pensada para confirmarla.
+
+### R7.2 Variantes de r7
+
+- **`noload` (control):**
+  - r6 con **solo** la autocarga de ath11k eliminada; mismo kernel y DTB que r6. El CI compara el hash del FIT del kernel con el de r6 (`927628b1…`).
+  - Si `diag` no arrancara, `noload` separa la causa: ¿ath11k o los cambios de diagnóstico (pstore, ramoops, `earlycon`)?
+- **`diag`:**
+  - r6 sin autocarga de ath11k (se quita el `AUTOLOAD` de `kmod-ath11k-ahb`; el Q6 no arranca hasta `rd28-wifi-load`);
+  - pstore/ramoops en 0x4FF00000 (1 MiB: consola, registros de pánico y `pmsg`);
+  - `earlycon`.
+- **`lowmem`:** `diag` + el parche LKML *"wifi: ath11k: use low-memory DP ring sizes"* (lkml.iu.edu/2609.3/16452.html).
+  - Por debajo de 256 MiB de RAM gestionada, reduce TX completion de 32768 a 2048, RXDMA de 4096 a 1024 y los anillos de monitor de 1024/4096/2048 a 512/128/128.
+  - Su autor lo probó en el TP-Link RE700X (IPQ5018 + QCN6122, 256 MiB, mismo firmware 2.7.0.1 y modo de memoria 1, igual que el RD28): las dos radios con carga y 14–37 MiB libres.
+  - **Validación offline:** aplica limpio sobre backports 7.2 (hash = `PKG_HASH` de OpenWrt) con los 46 parches ath11k de OpenWrt. Las constantes que cambia no tienen otros usos. Las variables locales que usa existen en cada función y `si_meminfo` está exportado. El CI verifica que está en el ath11k compilado solo en `lowmem`.
+
+### R7.3 Evaluación de kuncy7/openwrt-nss-edma (memoria con 256 MB)
+
+| Medida del proyecto | ¿Aplica sin NSS? | Decisión |
+|---|---|---|
+| Perfil de memoria de ath11k elegido por RAM (anillos RXDMA más pequeños) | sí | Lo cubre el parche LKML en `lowmem` (mismo objetivo, menos invasivo) |
+| `qcom,ath11k-fw-memory-mode = <2>` en ambas radios (256 MB) | sí | **Candidato para r8** si `lowmem` no basta; stock usa `tgt-mem-mode 2`. No se mezcla en r7 |
+| `nss_region` de 8 MiB, perfil pbuf MP_256, NSS low, firmware NSS 12.2 | solo con NSS | Para la fase NSS |
+| `coherent_pool=512K` | solo con su parche 0828 | No aplicable todavía |
+| `vm.min_free_kbytes` (OpenWrt 16384 frente a 2048 en stock) | sí | Candidato para medir; puede liberar unos 14 MB, con riesgo para las asignaciones atómicas de Wi‑Fi |
+| Cargar ath11k después de la red (su servicio `nss`) | sí | **Adoptado en r7** (sin autocarga) |
+
+Hacia la meta final (NSS, Tailscale, WoL, 800 Mbit/s por Wi‑Fi): su rama logra unos 850/740 Mbit/s en 5 GHz con 4 flujos en una placa de 256 MB, pero con NSS y su pila de parches. La ruta recomendada es estabilizar primero el Wi‑Fi en el host (r7/r8) y migrar después a esa base NSS.
+
+### R7.4 pstore/ramoops y UART
+
+- **Kernel:** `CONFIG_PSTORE`, `PSTORE_RAM`, `PSTORE_CONSOLE` y `PSTORE_PMSG` compilados dentro.
+- **Región:** 0x4FF00000–0x50000000, fuera de las reservas de OpenWrt (0x4A4–0x4AE, WCSS 0x4B0–0x4E0) y de la ventana 0x4E0–0x4E1 que reserva stock.
+- **Riesgo residual:** que el SBL o el U-Boot borren esa RAM en un reinicio en caliente. Si pstore llega vacío tras un pánico seguro, la región se moverá.
+- **UART:** 115200 8N1 a 3,3 V; `earlycon` añadido.
+
 ## 0. r6 — resultados de la prueba física de r5 y correcciones
 
 La prueba física de r5 (Qwen, 14/12) confirmó:
