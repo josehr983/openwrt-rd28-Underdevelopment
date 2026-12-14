@@ -4,6 +4,122 @@ Rama: `claude/rd28-mainline` · Base: OpenWrt `main` fijado en `c3911edfb70a827f
 
 Desde r5, el diseño se contrastó con datos reales de una unidad, extraídos por Qwen en solo lectura el 13/12/2026: el DTB en ejecución, el U-Boot, su entorno, ART, el volumen kernel y los BDF de stock. Los volcados **no** se publican; en el repositorio solo están los dos BDF genéricos (`firmware/xiaomi_rd28/`).
 
+## R8. Investigación de memoria y rendimiento; compilación de medida r8
+
+r7 resolvió el arranque. Con el perfil lowmem funcionan las dos radios (HE80 MCS11, 1200,9 Mbps de enlace). Quedan tres problemas medidos por Qwen:
+
+- El throughput bridged es de 35–36 Mbps.
+- `MemAvailable` baja de 38,5 MB a menos de 10 MB en reposo con los AP activos.
+- softirq y TASKLET se concentran en la CPU0.
+
+Esta sección separa cada posible mejora, dice qué está **verificado offline** y qué es **estimación**, y asigna a cada una una variante de r8 para medirla contra `base`. Ningún ahorro de esta sección se ha medido en el router; no se suman.
+
+### R8.1 Parches ath11k evaluados (aplicados sobre backports 7.2 + los 46 parches ath11k de OpenWrt + lowmem)
+
+| Serie | ¿Aplica? | Dependencias | Decisión |
+|---|---|---|---|
+| **Monitor RXDMA diferido** (Sahil Bakshi, v2, 13/12/2026) | Sí, limpio con y sin lowmem | Ninguna. En el RD28 aplica de verdad: IPQ5018 y QCN6122 tienen `rxdma1_enable = true`, así que hoy el anillo de monitor se llena al iniciar cada radio | Variante **`monlazy`**. Con lowmem ese anillo ya es de 128 entradas por radio (4096 sin lowmem), así que el ahorro esperable es pequeño: **estimación ≤ ~0,7 MB** (128 × ~2,6 KiB × 2 radios). Lo de 36,8 MB del autor es con 4096 entradas y 512 MB |
+| **RX fixes v4** (J. Bairaktaris, 14 parches; 11 de ath11k) | Los 11 de ath11k, limpios sobre lowmem | Ninguna | Variante **`rxfix`**. Dos corrigen **fugas de búferes RX**: 7/14 (un reap que acaba dentro de una MSDU) y 9/14 (MSDU cuya longitud acaba antes del último búfer). El resto: dirección DMA del reinyectado (10/14), límites de índices del HW (8/14 y 11/14), seguridad 4‑addr (3/14) y checksum (1/14). Que estas fugas expliquen la caída de `MemAvailable` es una **hipótesis**; se mide como pendiente de `MemAvailable` en el tiempo |
+| **Serie RX v2** (10 parches: page_pool, tabla de IDs, prefetch…) | **No aplica sola.** Con los RX fixes v4 delante aplica entera, quitando solo el hunk de Kconfig (`select PAGE_POOL`; el kernel de qualcommax ya tiene `CONFIG_PAGE_POOL=y`) | **Depende de RX fixes v4**: 1/10 y 9/10 usan `ath11k_dp_rx_unmap_buf()` (fix 10/14) y 4/10 un accesor del fix 1/14. Es independiente de NSS, pero con offload Wi‑Fi NSS esta ruta RX del host no se usa | **No entra en r8.** Que `git apply` pase no prueba que compile. Falta comprobar si el `pool_size` del page_pool sigue los tamaños de anillo de lowmem (en tiempo de ejecución) o las constantes; el pool retiene páginas de orden 1, así que podría **costar** RAM. El autor mide −5 puntos de CPU a 850 Mbps, lo que no explica 35 Mbps. Además choca textualmente con `monlazy` en `dp_rx.c` |
+
+### R8.2 Auditoría de memoria reservada (DT de stock frente al DTB de r7)
+
+Las regiones `q6_*`, `m3_*` y `etr` de stock están **dentro** de `q6_mem_regions` y no se suman aparte.
+
+| Región | Stock | r7 | Diferencia | Uso comprobado | Decisión |
+|---|---|---|---|---|---|
+| `nss@40000000` | 8 MiB | — | +8 MiB stock | Heap del núcleo NSS (firmware NSS de stock) | Sin NSS no hace falta. La rama NSS reserva 8 MiB, como stock |
+| `tz_apps@4a400000` | — | 4 MiB | +4 MiB r7 | OpenWrt la añade en el parche 0817 ("needed for wifi to work") | **Se mantiene.** Stock no la reserva, pero no hay evidencia para quitarla |
+| `uboot/bootloader@4a800000` | 2 MiB | 2 MiB | = | U-Boot | = |
+| `sbl@4aa00000` | 1 MiB | 1 MiB | = | SBL | = |
+| `smem@4ab00000` | 1 MiB | 1 MiB | = | SMEM (tabla de particiones, estado del Q6) | = |
+| `tz@4ac00000` | **4 MiB** | **2 MiB** | +2 MiB stock | TrustZone. El `ipq5018.dtsi` upstream deja 0x4ae00000–0x4b000000 a Linux | Variante **`tz4m`** (cuesta 2 MiB). Es el sentido seguro; NSS-EDMA lo hace en sus placas Xiaomi |
+| `q6_mem_regions@4b000000` / `wcss@4b000000` | 48 MiB | 48 MiB | = | Firmware Q6, IPQ5018 y QCN6122, volcados M3 y ETR | = |
+| `rsvd1/rsvd2@4e000000` | 1 MiB | — | +1 MiB stock | Desconocido | Sin evidencia de uso no se reserva. Si pstore o el diagnóstico muestran corrupción en esa zona, sería la primera candidata |
+| `ramoops@4ff00000` | — | 1 MiB | +1 MiB r7 | pstore (diagnóstico) | Se mantiene mientras haya fallos que investigar |
+| **Total en la DDR** | **66 560 KiB** | **60 416 KiB** | | | |
+
+**Pools DMA** (verificado en el código de 6.18, `kernel/dma/pool.c` y `direct.c`):
+
+- `coherent_pool=` dimensiona **tres** pools atómicos: kernel, DMA y DMA32. Con 2M son 6 MiB preasignados, que pueden crecer; con 512K, 1,5 MiB.
+- El techo del ahorro es de 4,5 MiB, una **estimación**. `rd28-memsnap` muestra las líneas `DMA: preallocated …` y `/sys/kernel/debug/dma_pools/*`.
+- 512K solo es seguro con **0828**. El parche 0812 de OpenWrt (cargador MPD) pide los segmentos del firmware Q6 con `GFP_DMA` sin `__GFP_DIRECT_RECLAIM`, y `dma_direct_alloc()` los saca del pool atómico.
+- **0828** (`patches/cpool/`) los pide con `GFP_KERNEL`:
+  - aplica sobre 6.18.67 + 0805 + 0812;
+  - los búferes salen entonces del asignador de páginas, como bloques contiguos de `get_order(tamaño del segmento)`, porque en este target no hay CMA (hay `COMPACTION=y`);
+  - se liberan tras entregar cada segmento a TZ.
+- Riesgo: es una asignación de orden alto en el momento de cargar el Wi‑Fi. Si falla, la carga del Q6 da error y no hay pánico; el cerrojo de `rd28-wifi` protege el siguiente arranque.
+- Dos pasos: **`cpool2m`** (solo el parche) y **`cpool512k`** (parche más 512K).
+
+### R8.3 Parámetros de stock comparados (rootfs y DT de stock del RD28)
+
+| Parámetro | Stock Xiaomi | r7 (OpenWrt) | Acción en r8 |
+|---|---|---|---|
+| Arquitectura | **ARM32**: kernel 4.4.60 `arch=arm` y userland ELF32/EM_ARM | ARM64 (6.18) | Ver más abajo |
+| `vm.min_free_kbytes` | **2048** (`sysctl.conf` pisa el 16384 de `init.d/sysctl`) | **16384** | Medida sin compilar: `rd28-minfree-ab` |
+| `vm.panic_on_oom` | 2 | 0 (1 solo durante la carga del Wi‑Fi) | = |
+| Firmware Wi‑Fi | `qcom,tgt-mem-mode = <2>` y paquete `kmod-qca-wifi-lowmem-profile` | Modo 1 | Variante **`fwmode2`**. El parche 903 de OpenWrt en modo 2 deja 8 vdevs y 128 peers como el modo 1, y quita la calibración coldboot. La mr80x-v2 de OpenWrt ya usa el modo 2 con las mismas direcciones BDF |
+| Anillos de monitor (MP_256) | buf 128, dst 128, desc 4096, status 512; `num_monitor 0`; `full_mon_mode 0` | lowmem: buf 128, dst 128, status 512 | Ya equivalente |
+| Peers y vdevs | 128 peers, 9 vdevs | Modo 1: 128 peers, 8 vdevs | = |
+| Reciclador de skb | `max_skbs` 1024 (MP_512: 512 y 128 de reserva) | No existe en mainline | — |
+| `nf_conntrack_max` | 16384 | Valor por defecto de OpenWrt | Sin cambio |
+| Módulos | `qca_ol`, `umac`, `wifi_3_0`, `qdf`, `qca-nss-drv/dp`, `qca-ssdk`, `mem_manager` (QSDK) | ath11k y mac80211 upstream | No comparable módulo a módulo |
+
+**ARM32 frente a ARM64.**
+- Stock es 32 bits de punta a punta. En 64 bits cada puntero, `sk_buff` y `skb_shared_info` crecen.
+- NSS-EDMA mide que un payload de 1984 + 64 bytes pedido con `kmalloc` ocupa 2368 bytes en arm64, que se redondean a 4096: el doble que en 32 bits. Eso afecta a los skb que salen de `kmalloc`.
+- En **nuestro** ath11k sin NSS no aplica: los búferes RX (`DP_RX_BUFFER_SIZE` 2048 + 128 de alineación) salen de `__netdev_alloc_skb` → **page_frag**. Ocupan unos 2,6 KiB cada uno, en páginas de 32 KiB, sin redondeo a 4 KiB.
+- Bajar el tamaño del búfer RX por debajo de 2048 rompería MSDU de 1500 B más descriptor. No se propone.
+- OpenWrt no tiene un target de 32 bits para IPQ50xx (qualcommax es solo arm64). Portarlo sería un subtarget nuevo (ARCH=arm con el DTS arm64, SCM/PSCI de 32 bits, remoteproc multi‑PD en arm32): **fuera de alcance**, y no se cuantifica ahorro.
+
+### R8.4 Caída de `MemAvailable` (38,5 → <10 MB): hipótesis y cómo se mide cada una
+
+| Hipótesis | Mecanismo | Medición en r8 |
+|---|---|---|
+| A. Contabilidad de marcas de agua | `MemAvailable` resta las marcas `high` de cada zona, que salen de `min_free_kbytes` (16384 en r7) | `rd28-minfree-ab`: ajuste en vivo 16384/8192/4096/2048 y restauración. Si baja la reserva hay que vigilar fallos de asignación atómica en el refill RX (`dmesg`) en una prueba larga |
+| B. Retención de page_frag | Los búferes RX comparten páginas page_frag de 32 KiB; un skb que vive mucho retiene la página entera (lo describe el parche 1/10 de la serie RX). No aparece en `Slab` | Variante **`pageowner`**: volcado de `/sys/kernel/debug/page_owner` y `scripts/page-owner-summary.py` (pilas por KiB y crecimiento entre dos volcados) |
+| C. Fugas de búferes RX | Casos corregidos por RX fixes 7/14 y 9/14 | **`rxfix`** frente a `base`: pendiente de `MemAvailable` a 5 min, 1 h y 6 h con clientes |
+| D. Raíz en RAM (initramfs) | `Shmem` de unos 31 MB = el propio rootfs | Medir en squashfs instalado. Las comparaciones entre variantes se hacen siempre en el mismo medio |
+| E. Userland (hostapd, LuCI, conntrack) | — | `rd28-memsnap`: RSS por proceso, slab y módulos |
+
+### R8.5 Variantes de r8 (cada una = `base` + un único cambio)
+
+| Variante | Cambio | Qué mide |
+|---|---|---|
+| `base` | r7 lowmem + carga tardía del Wi‑Fi con cerrojo, herramientas de medida, WoL, iperf3 y ethtool | Referencia |
+| `rxfix` | RX fixes v4 (11 parches ath11k) | Hipótesis C |
+| `monlazy` | Monitor RXDMA diferido | ≤ ~0,7 MB (estimación) |
+| `cpool2m` | 0828 | Que el Q6 cargue con `GFP_KERNEL` (paso previo) |
+| `cpool512k` | 0828 + `coherent_pool=512K` | Ahorro real del pool (techo de 4,5 MiB, estimación) |
+| `tz4m` | `tz_region` de 4 MiB, como en stock | Estabilidad (cuesta 2 MiB) |
+| `fwmode2` | Modo 2 del firmware en las dos radios | Memoria y estabilidad del Q6 frente al modo 1 |
+| `pageowner` | `CONFIG_PAGE_OWNER` + `page_owner=on` | Diagnóstico de B. Cuesta RAM (page_ext), así que sus cifras absolutas **no** se comparan con las demás |
+
+El CI comprueba en cada variante que su cambio está presente y que no se ha colado en las demás:
+- en las fuentes ath11k compiladas;
+- en `mdt_loader.c` del kernel;
+- en el `.config` del kernel;
+- en el DTB descompilado.
+
+### R8.6 Throughput de 35 Mbps: aislar antes de optimizar
+
+- La prueba bridged iPhone → PC no separa radio, CPU y switch.
+- El tráfico LAN↔LAN lo conmuta el YT9215 sin pasar por la CPU. Para cargar la CPU hace falta WAN (eth0) ↔ LAN, o Wi‑Fi ↔ cable.
+- `rd28-irqwatch N` da durante la prueba:
+  - el % de CPU por núcleo (usr/sys/irq/softirq);
+  - el delta de cada IRQ por CPU, para ver si las de ath11k y la ethernet caen todas en la CPU0;
+  - el delta de softirqs, el governor y la frecuencia, y el estado de packet steering.
+- La IPQ5018 tiene dos A53 a 1,0 GHz como máximo; los 1008 MHz observados son ese máximo, no un límite.
+- Packet steering (`network.globals.packet_steering`) queda como opción a medir, no por defecto.
+
+### R8.7 Otros puntos
+
+- **LuCI 403:** es la respuesta normal sin sesión, con cabecera `X-LuCI-Login-Required: yes` y el formulario de login, comprobado en la imagen r7. `rd28-diag` lo distingue de un 403 real.
+- **Wake-on-LAN:** `etherwake` + `luci-app-wol` (es) en r8.
+- **Tailscale:** el feed fijado trae 1.106.4, compilado con `ts_include_cli` y varios `ts_omit_*`. Es un binario Go de decenas de MB en flash, y su RSS en marcha es comparable a todo el `MemAvailable` medido hoy. **No entra en r8**; solo `kmod-tun`. Se reevaluará cuando `MemAvailable` en reposo quede estable con margen.
+- **`nand.sh` con `CI_UBIPART=rootfs_1`** (revisado en el árbol fijado): `nand_upgrade_prepare_ubi` borra y recrea `kernel`, `rootfs` y `rootfs_data` **solo** en el UBI de `rootfs_1`; si `ubiattach` falla, `ubiformat` también actúa solo sobre esa mtd. La ranura de stock (`rootfs`, mtd18) no se toca. Además, la protección de `platform.sh` rechaza el sysupgrade si la ranura de destino contiene `ubi_rootfs` o no está adjunta.
+- **Rama NSS:** `claude/rd28-nss`, documentada en `docs/RD28_NSS_PLAN.md` de esa rama.
+
 ## R7. Fallo de r6 y compilación de diagnóstico r7
 
 ### R7.1 Comparación r5 / r6 (artefactos publicados y registros del CI)
