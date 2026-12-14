@@ -5,3 +5,6 @@
 *.py text eol=lf
 *.dts text eol=lf
 *.mk text eol=lf
+*.b24 binary
+*.b60 binary
+*.bin binary

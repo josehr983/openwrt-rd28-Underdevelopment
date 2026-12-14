@@ -94,35 +94,41 @@ if "Device/xiaomi_rd28" not in data:
     print("+ target/linux/qualcommax/image/ipq50xx.mk: added Device/xiaomi_rd28")
 
 # --- 3. Network (02_network) --------------------------------------------------
+# Stock RD28 data: ART 0x0 = label/WAN MAC (= U-Boot "ethaddr" = dp1/gmac0),
+# ART 0x6 = LAN MAC (= U-Boot "eth1addr" = dp2/br-lan). 0x0C is a third MAC of
+# unknown purpose and is not used.
 net = IPQ50 / "etc/board.d/02_network"
 insert_after_nth(net, "\tcase $board in\n", 1,
     "\txiaomi,rd28)\n"
-    "\t\t# eth0 = IPQ5018 GE PHY (WAN), eth1 = SGMII side (LAN) -- see DTS\n"
-    "\t\tucidef_set_interfaces_lan_wan \"eth1\" \"eth0\"\n"
+    "\t\t# eth0 = IPQ5018 GE PHY jack (WAN); lan1-lan5 = YT9215 ports behind eth1\n"
+    "\t\tucidef_set_interfaces_lan_wan \"lan1 lan2 lan3 lan4 lan5\" \"eth0\"\n"
     "\t\t;;\n",
-    "xiaomi,rd28)\n\t\t# eth0 = IPQ5018")
+    "xiaomi,rd28)\n\t\t# eth0 = IPQ5018 GE PHY jack")
 insert_after_nth(net, "\tcase $board in\n", 2,
     "\txiaomi,rd28)\n"
-    "\t\t# MACs from ART (Xiaomi IPQ50xx layout: 0x0 LAN, 0x6 WAN), validated;\n"
-    "\t\t# fallback: 'ethaddr' in the Xiaomi bdata partition. Never hard-coded.\n"
+    "\t\t# MACs from ART (validated), else from the U-Boot env. Never hard-coded.\n"
     "\t\trd28_mac_ok() {\n"
     "\t\t\tcase \"$1\" in\n"
     "\t\t\t\"\"|00:00:00:00:00:00|ff:ff:ff:ff:ff:ff) return 1 ;;\n"
     "\t\t\tesac\n"
     "\t\t\t[ $(( 0x${1%%:*} & 1 )) -eq 0 ]\n"
     "\t\t}\n"
-    "\t\tart=\"0:art\"; [ -n \"$(find_mtd_index \"$art\")\" ] || art=\"0:ART\"\n"
-    "\t\tlan_mac=$(mtd_get_mac_binary \"$art\" 0x0 2>/dev/null)\n"
-    "\t\twan_mac=$(mtd_get_mac_binary \"$art\" 0x6 2>/dev/null)\n"
-    "\t\tif ! rd28_mac_ok \"$lan_mac\"; then\n"
-    "\t\t\tlan_mac=$(mtd_get_mac_ascii bdata ethaddr 2>/dev/null)\n"
-    "\t\t\twan_mac=\"\"\n"
+    "\t\tart=\"0:ART\"; [ -n \"$(find_mtd_index \"$art\")\" ] || art=\"0:art\"\n"
+    "\t\tenv=\"0:APPSBLENV\"; [ -n \"$(find_mtd_index \"$env\")\" ] || env=\"0:appsblenv\"\n"
+    "\t\twan_mac=$(mtd_get_mac_binary \"$art\" 0x0 2>/dev/null)\n"
+    "\t\tlan_mac=$(mtd_get_mac_binary \"$art\" 0x6 2>/dev/null)\n"
+    "\t\trd28_mac_ok \"$wan_mac\" || wan_mac=$(mtd_get_mac_ascii \"$env\" ethaddr 2>/dev/null)\n"
+    "\t\trd28_mac_ok \"$lan_mac\" || lan_mac=$(mtd_get_mac_ascii \"$env\" eth1addr 2>/dev/null)\n"
+    "\t\tif rd28_mac_ok \"$wan_mac\"; then\n"
+    "\t\t\tucidef_set_interface_macaddr \"wan\" \"$wan_mac\"\n"
+    "\t\t\tucidef_set_network_device_mac \"eth0\" \"$wan_mac\"\n"
+    "\t\t\tucidef_set_label_macaddr \"$wan_mac\"\n"
     "\t\tfi\n"
-    "\t\trd28_mac_ok \"$lan_mac\" || return 0\n"
-    "\t\trd28_mac_ok \"$wan_mac\" || wan_mac=$(macaddr_add \"$lan_mac\" 1)\n"
-    "\t\tucidef_set_interface_macaddr \"lan\" \"$lan_mac\"\n"
-    "\t\tucidef_set_interface_macaddr \"wan\" \"$wan_mac\"\n"
-    "\t\tucidef_set_label_macaddr \"$lan_mac\"\n"
+    "\t\tif rd28_mac_ok \"$lan_mac\"; then\n"
+    "\t\t\tucidef_set_interface_macaddr \"lan\" \"$lan_mac\"\n"
+    "\t\t\t# DSA conduit has no nvmem MAC: pin it so it is not random per boot\n"
+    "\t\t\tucidef_set_network_device_mac \"eth1\" \"$lan_mac\"\n"
+    "\t\tfi\n"
     "\t\t;;\n",
     "rd28_mac_ok()")
 
@@ -130,7 +136,7 @@ insert_after_nth(net, "\tcase $board in\n", 2,
 cal = IPQ50 / "etc/hotplug.d/firmware/11-ath11k-caldata"
 CAL_ARM = (
     "\txiaomi,rd28)\n"
-    "\t\tart=\"0:art\"; [ -n \"$(find_mtd_index \"$art\")\" ] || art=\"0:ART\"\n"
+    "\t\tart=\"0:ART\"; [ -n \"$(find_mtd_index \"$art\")\" ] || art=\"0:art\"\n"
     "\t\tcaldata_extract \"$art\" {off} 0x20000\n"
     "\t\t;;\n"
 )
@@ -172,5 +178,25 @@ insert_after(plat,
     "\t\treturn 1\n"
     "\tfi\n",
     "RD28: sysupgrade from the initramfs image is disabled")
+
+# --- 6. U-Boot environment (fw_printenv/fw_setenv) --------------------------------
+# Stock RD28: single env copy at 0:APPSBLENV offset 0, size 0x10000 (CRC32
+# verified against a dump), 128 KiB erase block.
+env = ow / "package/boot/uboot-tools/uboot-envtools/files/qualcommax_ipq50xx"
+insert_after(env,
+    "board=$(board_name)\n\ncase \"$board\" in\n",
+    "xiaomi,rd28)\n"
+    "\tubootenv_add_mtd \"0:APPSBLENV\" \"0x0\" \"0x10000\" \"0x20000\"\n"
+    "\tubootenv_add_mtd \"0:appsblenv\" \"0x0\" \"0x10000\" \"0x20000\"\n"
+    "\t;;\n",
+    "xiaomi,rd28)\n\tubootenv_add_mtd")
+
+# --- 7. Kernel: Motorcomm YT921x DSA switch (backported, no kmod package) ------
+kcfg = QCAX / "ipq50xx/config-default"
+data = kcfg.read_text(encoding="utf-8")
+if "CONFIG_NET_DSA_YT921X" not in data:
+    data = data.rstrip("\n") + "\nCONFIG_NET_DSA_TAG_YT921X=y\nCONFIG_NET_DSA_YT921X=y\n"
+    kcfg.write_bytes(data.encode("utf-8"))
+    print("+ target/linux/qualcommax/ipq50xx/config-default: enabled NET_DSA_YT921X")
 
 print("RD28 integration complete.")

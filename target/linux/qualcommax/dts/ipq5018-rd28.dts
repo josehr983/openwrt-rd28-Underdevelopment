@@ -1,23 +1,30 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 /*
  * Xiaomi Mesh System AX3000 NE (RD28)
- * SoC: Qualcomm IPQ5018 (2x Cortex-A53), Qualcomm reference platform MP03.3
+ * SoC: Qualcomm IPQ5018 (Cortex-A53), Qualcomm reference platform MP03.3, 256 MiB
  * 2.4 GHz: IPQ5018 integrated radio (ath11k AHB, userPD 1)
- * 5 GHz:   QCN6122 (ath11k AHB/multi-PD, userPD 2) -- NOT PCIe
+ * 5 GHz:   QCN6122 (ath11k AHB multi-PD, userPD 2) -- not PCIe-enumerated
  *
- * Written against OpenWrt mainline (target qualcommax/ipq50xx), using the
- * mainline CMCC MR3000D-CI (MP03.3 + QCN6122) and Xiaomi Redmi AX5400 DTS as
- * structural references. Hardware specifics that could not be verified on
- * the real RD28 are marked "UNVERIFIED" and listed in HANDOFF_QWEN.md.
+ * r5: hardware facts taken from the RD28 stock device tree read from a real
+ * unit (/sys/firmware/fdt) and its stock U-Boot:
+ *  - UART  : blsp0_uart0 on GPIO20/21 (stock uart_pins)
+ *  - NAND  : QPIC serial NAND on GPIO4-9 (stock qspi_nand_pins)
+ *  - Reset : GPIO38, active low (stock gpio_keys)
+ *  - LEDs  : blue GPIO0 / orange GPIO1 (stock pwm-rgb; driven here as plain
+ *            GPIOs because mainline pinctrl has no pwm0 function on GPIO0)
+ *  - MDIO1 : GPIO36/37 (stock mdio_pinmux)
+ *  - GMAC0 : internal GE PHY (MDIO addr 7), stock dp1 = label/WAN MAC
+ *  - GMAC1 : SGMII+ forced 2500 (stock switch_mac_mode 0xc, port_id 2
+ *            forced-speed 2500) to an external Motorcomm YT921x switch
+ *            (stock U-Boot carries yt_smi_switch_read/write)
+ *  - QCN6122 boot-args : <type 2 (PCIE1), len 4, UPD 2, reset GPIO 18>
  *
- * Deliberate design choices:
- *  - No MAC address is hard-coded. MACs are read from the ART partition by
- *    userspace (board.d/02_network) after validation, so a wrong ART offset
- *    can never block the Ethernet driver with -EPROBE_DEFER.
- *  - Partitions come from the SMEM partition table written by the Xiaomi
- *    bootloader ("qcom,smem-part"), so no offsets are copied from another
- *    device.
- *  - LEDs are left out until GPIOs are confirmed on the real board.
+ * Wi-Fi memory addresses intentionally follow OpenWrt (fw-memory-mode 1),
+ * not the stock QSDK table: they are defined by the ath11k firmware that
+ * OpenWrt ships (2.7.0.1), and every mainline IPQ5018 board uses them.
+ * See docs/INFORME_COMPATIBILIDAD.md, "BDF address".
+ *
+ * No MAC address is hard-coded; see board.d/02_network.
  */
 
 /dts-v1/;
@@ -28,6 +35,7 @@
 
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
 
 / {
 	model = "Xiaomi RD28 (AX3000 NE)";
@@ -36,6 +44,11 @@
 	/* No ethernetN aliases: U-Boot could overwrite MACs with invalid ones */
 	aliases {
 		serial0 = &blsp1_uart1;
+
+		led-boot = &led_status_orange;
+		led-failsafe = &led_status_orange;
+		led-running = &led_status_blue;
+		led-upgrade = &led_status_orange;
 	};
 
 	chosen {
@@ -53,12 +66,30 @@
 		pinctrl-0 = <&button_pins>;
 		pinctrl-names = "default";
 
-		/* UNVERIFIED: GPIO38 per the RD28 stock DT notes in the original repo */
 		button-reset {
 			label = "reset";
 			gpios = <&tlmm 38 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_RESTART>;
 			debounce-interval = <60>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+		pinctrl-0 = <&led_pins>;
+		pinctrl-names = "default";
+
+		/* Polarity UNVERIFIED (stock drives them through PWM) */
+		led_status_blue: led-0 {
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_STATUS;
+			gpios = <&tlmm 0 GPIO_ACTIVE_HIGH>;
+		};
+
+		led_status_orange: led-1 {
+			color = <LED_COLOR_ID_ORANGE>;
+			function = LED_FUNCTION_STATUS;
+			gpios = <&tlmm 1 GPIO_ACTIVE_HIGH>;
 		};
 	};
 };
@@ -96,7 +127,7 @@
 	pinctrl-names = "default";
 	status = "okay";
 
-	/* 128 MiB serial NAND, 2 KiB page, 128 KiB erase block (UNVERIFIED part no.) */
+	/* 128 MiB serial NAND, 2 KiB page, 128 KiB block, ECC 4 bit / 512 B */
 	nand@0 {
 		compatible = "spi-nand";
 		reg = <0>;
@@ -104,6 +135,7 @@
 		nand-ecc-engine = <&qpic_nand>;
 		nand-bus-width = <8>;
 
+		/* Same table the Xiaomi bootloader writes to SMEM (0:ART, rootfs, rootfs_1, overlay...) */
 		partitions {
 			compatible = "qcom,smem-part";
 		};
@@ -111,15 +143,27 @@
 };
 
 /*
- * Ethernet topology (UNVERIFIED -- from the RD28 stock DT notes):
+ * =================================================================
+ *     _______________________
+ *    |        IPQ5018        |
+ *    | +------+   +--------+ |
+ *    | | MAC0 |---| GE Phy |-+---- RJ45 (wan)
+ *    | +------+   +--------+ |             ______________________
+ *    | +------+   +--------+ |            |   Motorcomm YT9215    |
+ *    | | MAC1 |---| Uniphy |-+-- 2500 ----+ port 8 (cpu)          |
+ *    | +------+   +--------+ |  base-x    | ports 0-4 -> RJ45 lan |
+ *    |_______________________|            |______________________|
  *
- *   IPQ5018 MAC0 -- internal GE PHY (MDIO addr 7) -- RJ45  "wan"
- *   IPQ5018 MAC1 -- Uniphy SGMII ----------------- LAN side  "lan"
- *
- * The LAN side is described as a 1 Gbit/s fixed link. If Qwen's diagnostics
- * show an external switch (QCA8337) or PHY (QCA8081/AR8031) behind SGMII,
- * this node must be extended with the matching mdio1/DSA description.
+ * Which YT9215 ports are wired to the front jacks is UNVERIFIED: all five
+ * internal PHY ports are declared (unwired ones simply never get carrier).
+ * =================================================================
  */
+
+&mdio0 {
+	/* Must stay enabled: it releases the GE PHY reset shared with MDIO1 */
+	status = "okay";
+};
+
 &uniphy0 {
 	status = "okay";
 
@@ -127,23 +171,115 @@
 	assigned-clock-rates = <UNIPHY_REFCLK_25MHZ>;
 };
 
+/* MAC0 -> internal GE PHY -> RJ45 (stock dp1, label MAC) */
 &gmac0 {
 	status = "okay";
 };
 
+/* MAC1 -> 2.5G SGMII+ -> YT9215 CPU port */
 &gmac1 {
 	status = "okay";
 
-	phy-mode = "sgmii";
+	phy-mode = "2500base-x";
 
 	fixed-link {
-		speed = <1000>;
+		speed = <2500>;
 		full-duplex;
 	};
 };
 
-&mdio0 {
+&mdio1 {
 	status = "okay";
+
+	pinctrl-0 = <&mdio1_pins>;
+	pinctrl-names = "default";
+
+	/*
+	 * YT9215 at its default SMI address 0x1d. No reset-gpios: the stock
+	 * U-Boot already initialises the switch, the driver performs a chip
+	 * soft reset, and the stock DT does not name a reset GPIO (guessing
+	 * one could hold an unrelated line low).
+	 */
+	switch@1d {
+		compatible = "motorcomm,yt9215";
+		reg = <0x1d>;
+
+		mdio {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			sw_phy0: ethernet-phy@0 {
+				reg = <0>;
+			};
+
+			sw_phy1: ethernet-phy@1 {
+				reg = <1>;
+			};
+
+			sw_phy2: ethernet-phy@2 {
+				reg = <2>;
+			};
+
+			sw_phy3: ethernet-phy@3 {
+				reg = <3>;
+			};
+
+			sw_phy4: ethernet-phy@4 {
+				reg = <4>;
+			};
+		};
+
+		ethernet-ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			ethernet-port@0 {
+				reg = <0>;
+				label = "lan1";
+				phy-mode = "internal";
+				phy-handle = <&sw_phy0>;
+			};
+
+			ethernet-port@1 {
+				reg = <1>;
+				label = "lan2";
+				phy-mode = "internal";
+				phy-handle = <&sw_phy1>;
+			};
+
+			ethernet-port@2 {
+				reg = <2>;
+				label = "lan3";
+				phy-mode = "internal";
+				phy-handle = <&sw_phy2>;
+			};
+
+			ethernet-port@3 {
+				reg = <3>;
+				label = "lan4";
+				phy-mode = "internal";
+				phy-handle = <&sw_phy3>;
+			};
+
+			ethernet-port@4 {
+				reg = <4>;
+				label = "lan5";
+				phy-mode = "internal";
+				phy-handle = <&sw_phy4>;
+			};
+
+			ethernet-port@8 {
+				reg = <8>;
+				ethernet = <&gmac1>;
+				phy-mode = "2500base-x";
+
+				fixed-link {
+					speed = <2500>;
+					full-duplex;
+				};
+			};
+		};
+	};
 };
 
 &tlmm {
@@ -152,6 +288,29 @@
 		function = "gpio";
 		drive-strength = <8>;
 		bias-pull-up;
+	};
+
+	led_pins: led-state {
+		pins = "gpio0", "gpio1";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	mdio1_pins: mdio-state {
+		mdc-pins {
+			pins = "gpio36";
+			function = "mdc";
+			drive-strength = <8>;
+			bias-pull-up;
+		};
+
+		mdio-pins {
+			pins = "gpio37";
+			function = "mdio";
+			drive-strength = <8>;
+			bias-pull-up;
+		};
 	};
 
 	qpic_pins: qpic-state {
@@ -177,7 +336,6 @@
 		};
 	};
 
-	/* UART on GPIO20/21 per the RD28 stock DT notes (same as Redmi AX5400) */
 	serial_0_pins: uart0-state {
 		pins = "gpio20", "gpio21";
 		function = "blsp0_uart0";
@@ -190,19 +348,18 @@
 	status = "okay";
 
 	/*
-	 * MP03.3 reference: QCN6122 behind PCIE0 reset GPIO 15 must map to
-	 * userPD 2 (same values as the mainline MP03.3-based MR3000D-CI).
-	 * UNVERIFIED on RD28: compare with the stock DT ("boot-args").
+	 * Copied from the RD28 stock DT (qcom_q6v5_wcss boot-args):
+	 * QCN6122 behind PCIE1 with reset on GPIO18 maps to userPD 2.
 	 */
 	boot-args = <
-		/*       type:	*/	0x1	/* PCIE0 */
+		/*       type:	*/	0x2	/* PCIE1 */
 		/*     length:	*/	4
 		/*     UPD ID:	*/	2
-		/* reset GPIO:	*/	15
+		/* reset GPIO:	*/	18
 		/*   reserved:	*/	0 0>;
 };
 
-/* IPQ5018 integrated 2.4 GHz radio */
+/* IPQ5018 integrated 2.4 GHz radio (stock: userpd1, board-id 0x24) */
 &wifi {
 	status = "okay";
 
@@ -212,7 +369,7 @@
 	qcom,bdf-addr = <0x4c400000>;
 };
 
-/* QCN6122 5 GHz radio */
+/* QCN6122 5 GHz radio (stock: userpd2, board-id 0x60) */
 &wifi1 {
 	status = "okay";
 

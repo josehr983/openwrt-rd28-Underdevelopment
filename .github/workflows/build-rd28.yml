@@ -19,6 +19,7 @@ on:
       - "scripts/**"
       - "config/**"
       - "files/**"
+      - "firmware/**"
 
 permissions:
   contents: write
@@ -62,7 +63,7 @@ jobs:
             build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
             gettext git libncurses-dev libssl-dev python3-setuptools python3-dev \
             rsync swig unzip zlib1g-dev file wget device-tree-compiler ccache \
-            libelf-dev zstd xz-utils
+            libelf-dev zstd xz-utils squashfs-tools
           mkdir -p "$GITHUB_WORKSPACE/logs"
 
       - name: Fetch pinned OpenWrt
@@ -104,6 +105,9 @@ jobs:
         run: |
           python3 scripts/apply-rd28.py openwrt "$GITHUB_WORKSPACE"
           rsync -a files/ openwrt/files/
+          # ath11k board data (generic stock BDFs -> board-2.bin, variant Xiaomi-RD28)
+          python3 scripts/make-board2.py firmware/xiaomi_rd28 openwrt/files | tee logs/board2.txt
+          sha256sum openwrt/files/lib/firmware/ath11k/*/hw1.0/board-2.bin > logs/board2.sha256
           chmod +x openwrt/files/etc/uci-defaults/* openwrt/files/etc/hotplug.d/ieee80211/*
           git -C openwrt diff --stat
           git -C openwrt diff > logs/openwrt-rd28.diff
@@ -183,6 +187,7 @@ jobs:
               2>&1 | tee "$GITHUB_WORKSPACE/logs/dtc.log"
           ls -l /tmp/rd28.dtb
           dtc -I dtb -O dts /tmp/rd28.dtb -o "$GITHUB_WORKSPACE/logs/ipq5018-rd28.decompiled.dts" 2>/dev/null
+          grep -q 'motorcomm,yt9215' "$GITHUB_WORKSPACE/logs/ipq5018-rd28.decompiled.dts"
           echo "DTS pre-check OK"
 
       - name: Build firmware (verbose log)
@@ -222,6 +227,23 @@ jobs:
             [ "$(head -c4 "$f")" = "UBI#" ] || { echo "::error::$f is not a UBI image"; exit 1; }
           done
           tar -tf "$TARGET_DIR"/*-"$DEVICE"-squashfs-sysupgrade.bin | tee "$GITHUB_WORKSPACE/logs/sysupgrade-contents.txt"
+          # Content checks inside the real root filesystem of the sysupgrade image
+          rm -rf /tmp/su && mkdir -p /tmp/su
+          tar -xf "$TARGET_DIR"/*-"$DEVICE"-squashfs-sysupgrade.bin -C /tmp/su
+          unsquashfs -q -d /tmp/su/root-x /tmp/su/sysupgrade-"$DEVICE"/root >/dev/null
+          RX=/tmp/su/root-x
+          ( cd "$RX" && sha256sum lib/firmware/ath11k/*/hw1.0/board-2.bin ) | tee "$GITHUB_WORKSPACE/logs/image-board2.sha256"
+          ( cd "$GITHUB_WORKSPACE/openwrt/files" && sha256sum lib/firmware/ath11k/*/hw1.0/board-2.bin ) > /tmp/expected-board2
+          diff /tmp/expected-board2 "$GITHUB_WORKSPACE/logs/image-board2.sha256" || { echo "::error::board-2.bin in image differs from generated one"; exit 1; }
+          for f in etc/uci-defaults/90-rd28-bolivia etc/hotplug.d/ieee80211/90-rd28-country; do
+            [ -e "$RX/$f" ] || [ -e "$RX/rom/$f" ] || { echo "::error::$f missing from rootfs"; exit 1; }
+          done
+          grep -q "xiaomi,rd28" "$RX/etc/board.d/02_network" || { echo "::error::02_network lacks RD28"; exit 1; }
+          grep -q "xiaomi,rd28" "$RX/lib/upgrade/platform.sh" || { echo "::error::platform.sh lacks RD28"; exit 1; }
+          KCONF=$(ls build_dir/target-*/linux-*/linux-*/.config | head -n1)
+          grep -qx "CONFIG_NET_DSA_YT921X=y" "$KCONF" || { echo "::error::YT921x DSA driver not built into the kernel"; exit 1; }
+          grep -qx "CONFIG_NET_DSA_TAG_YT921X=y" "$KCONF" || { echo "::error::YT921x tag driver not built"; exit 1; }
+          echo "Image content checks OK"
 
       - name: Collect images, checksums and build info
         if: always()
@@ -257,6 +279,7 @@ jobs:
             logs/*.config
             logs/*.diffconfig
             logs/*.dts
+            logs/*.sha256
           if-no-files-found: warn
           retention-days: 30
 
