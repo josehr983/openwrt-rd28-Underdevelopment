@@ -9,7 +9,25 @@
 
 ## Release a probar: `rd28-20261214-r7`
 
-<!-- R7_RELEASE_TABLE -->
+https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/tag/rd28-20261214-r7
+
+| Archivo | Uso | SHA256 |
+|---|---|---|
+| [`…-xiaomi_rd28-diag-initramfs-factory.ubi`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r7/openwrt-qualcommax-ipq50xx-xiaomi_rd28-diag-initramfs-factory.ubi) | **Paso A (primera prueba)** | `f9b45307e6d48f4ee138470aa818e96a2c65a0a43e7a6cd4e2924e250b727acb` |
+| [`…-xiaomi_rd28-noload-initramfs-factory.ubi`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r7/openwrt-qualcommax-ipq50xx-xiaomi_rd28-noload-initramfs-factory.ubi) | Control, solo si `diag` no arranca | `33a3bd68a8e005fca29c8bdca7c1b6cebaad97515d5f2c425f5dec78928d57ae` |
+| [`…-xiaomi_rd28-lowmem-initramfs-factory.ubi`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r7/openwrt-qualcommax-ipq50xx-xiaomi_rd28-lowmem-initramfs-factory.ubi) | Si B termina en OOM o reinicio | `e96aca2555fa13533ef5716f1c1b6bb91cc266928ad32a82c47a1f88b277262d` |
+| [`…-xiaomi_rd28-diag-initramfs-uImage.itb`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r7/openwrt-qualcommax-ipq50xx-xiaomi_rd28-diag-initramfs-uImage.itb) | TFTP con UART | `593f74e9f987377a6765d0c181296d9f1e466a47c12cef4843bf2cee3684d214` |
+| [`…-xiaomi_rd28-noload-initramfs-uImage.itb`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r7/openwrt-qualcommax-ipq50xx-xiaomi_rd28-noload-initramfs-uImage.itb) | TFTP con UART | `81856a38b3a92f9f7ad652b5a894ccc3f64b30aaa18ea234a1157e40a41c4090` |
+| [`…-xiaomi_rd28-lowmem-initramfs-uImage.itb`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r7/openwrt-qualcommax-ipq50xx-xiaomi_rd28-lowmem-initramfs-uImage.itb) | TFTP con UART | `e08a32134920f58e455fe9cd51f2c93456838a88ef874dee1ee44ed6ecb591be` |
+
+- Los `squashfs-*` también están en la release, pero **no se usan en r7**: no hay instalación permanente.
+- **Verificado sin hardware:**
+  - `noload` tiene el kernel (`927628b1…`) y el DTB (`fd0c5810…`) **idénticos a r6**;
+  - `diag` y `lowmem` comparten un DTB con ramoops y `earlycon`;
+  - sus kernels solo difieren en la cadena "Linux version … (runner@host)" y el build‑id, no en el código;
+  - en las tres, ath11k no está en `/etc/modules.d`;
+  - el parche lowmem está compilado solo en `lowmem`.
+- Workflow run 49239102590. Revisión de OpenWrt `c3911edf…`.
 
 ## 1. Qué sabemos del fallo de r6 (análisis offline)
 
