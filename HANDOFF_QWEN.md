@@ -12,7 +12,21 @@
 
 ## Release a probar: `rd28-20261214-r6`
 
-<!-- R6_RELEASE_TABLE -->
+https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/tag/rd28-20261214-r6
+
+| Archivo | Uso | SHA256 |
+|---|---|---|
+| [`…-initramfs-uImage.itb`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r6/openwrt-qualcommax-ipq50xx-xiaomi_rd28-initramfs-uImage.itb) | TFTP (solo con UART) | `6de60a7dc3a68e7bd72a59b35200bec6a4ce19a23dc90d7f14e9a87bdfce1849` |
+| [`…-initramfs-factory.ubi`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r6/openwrt-qualcommax-ipq50xx-xiaomi_rd28-initramfs-factory.ubi) | Prueba en RAM desde `rootfs_1` (sección 2) | `b72b95b3c1a183f912b11ce100bba342b80134bcc292df59e010f348ba42287a` |
+| [`…-squashfs-sysupgrade.bin`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r6/openwrt-qualcommax-ipq50xx-xiaomi_rd28-squashfs-sysupgrade.bin) | Instalación permanente desde la RAM (sección 3) | `523d815945ce9a6510595c56895bf204ad854bb270e018a82d4fe9c4f417bb32` |
+| [`…-squashfs-factory.ubi`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r6/openwrt-qualcommax-ipq50xx-xiaomi_rd28-squashfs-factory.ubi) | Alternativa: `ubiformat` directo de `rootfs_1` desde stock | `120fb1368acd33e4d3239012c429ccc3cf3dcf81f85ef440669da2a8e4ad1628` |
+
+- **Revisiones:** OpenWrt `c3911edfb70a827f6bd136573628031ef2217b5d` (6.18.67); packages `2cdd2134…`; luci `87d7143d…`. Workflow run 49226260040; [registro completo](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r6/build.log.xz).
+- **Verificado por el CI dentro de la imagen:**
+  - los 8 BDF (`board-2.bin`/`board.bin` de IPQ5018, QCN6122 y candidatos c1/c2) con esquema 0x45c = 00 y XOR16 = 0xFFFF, idénticos a los generados;
+  - driver YT92xx en el kernel;
+  - IP 192.168.50.1 en `99-lan-ip` y en el failsafe;
+  - protección de ranura presente, sin borrado de volúmenes de stock.
 
 ## 0. Reglas
 
