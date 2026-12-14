@@ -242,9 +242,11 @@ jobs:
           done
           grep -q "xiaomi,rd28" "$RX/etc/board.d/02_network" || { echo "::error::02_network lacks RD28"; exit 1; }
           grep -q "xiaomi,rd28" "$RX/lib/upgrade/platform.sh" || { echo "::error::platform.sh lacks RD28"; exit 1; }
-          KCONF=$(ls build_dir/target-*/linux-*/linux-*/.config | head -n1)
-          grep -qx "CONFIG_NET_DSA_YT921X=y" "$KCONF" || { echo "::error::YT921x DSA driver not built into the kernel"; exit 1; }
-          grep -qx "CONFIG_NET_DSA_TAG_YT921X=y" "$KCONF" || { echo "::error::YT921x tag driver not built"; exit 1; }
+          KDIR=$(ls -d build_dir/target-*/linux-qualcommax_ipq50xx/linux-*/ | head -n1)
+          grep -E "^CONFIG_NET_DSA_(YT92|TAG_YT92)" "$KDIR/.config" | tee "$GITHUB_WORKSPACE/logs/kernel-yt92xx.config"
+          # Check the objects, not symbol names (OpenWrt renamed the symbol once already)
+          [ -f "$KDIR/drivers/net/dsa/yt921x.o" ] || { echo "::error::YT92xx switch driver not built into the kernel"; exit 1; }
+          [ -f "$KDIR/net/dsa/tag_yt921x.o" ] || { echo "::error::YT921x tag driver not built"; exit 1; }
           echo "Image content checks OK"
 
       - name: Collect images, checksums and build info

@@ -192,11 +192,24 @@ insert_after(env,
     "xiaomi,rd28)\n\tubootenv_add_mtd")
 
 # --- 7. Kernel: Motorcomm YT921x DSA switch (backported, no kmod package) ------
+# OpenWrt's pending patch 967-27 (YT922x support) renames the driver symbol
+# NET_DSA_YT921X -> NET_DSA_YT92XX and adds a second tagger. Detect which
+# Kconfig this tree ends up with instead of guessing.
+gen = ow / "target/linux/generic"
+patches = sorted(gen.glob("backport-6.*/967-*.patch")) + sorted(gen.glob("pending-6.*/967-*.patch"))
+text = "".join(p.read_text(encoding="utf-8", errors="replace") for p in patches)
+if "+config NET_DSA_YT92XX" in text:
+    syms = ["NET_DSA_YT92XX", "NET_DSA_TAG_YT921X", "NET_DSA_TAG_YT922X"]
+elif "+config NET_DSA_YT921X" in text:
+    syms = ["NET_DSA_YT921X", "NET_DSA_TAG_YT921X"]
+else:
+    die("no Motorcomm YT921x DSA driver in this OpenWrt tree")
 kcfg = QCAX / "ipq50xx/config-default"
 data = kcfg.read_text(encoding="utf-8")
-if "CONFIG_NET_DSA_YT921X" not in data:
-    data = data.rstrip("\n") + "\nCONFIG_NET_DSA_TAG_YT921X=y\nCONFIG_NET_DSA_YT921X=y\n"
+added = [s for s in syms if f"CONFIG_{s}=" not in data]
+if added:
+    data = data.rstrip("\n") + "\n" + "".join(f"CONFIG_{s}=y\n" for s in added)
     kcfg.write_bytes(data.encode("utf-8"))
-    print("+ target/linux/qualcommax/ipq50xx/config-default: enabled NET_DSA_YT921X")
+print(f"+ target/linux/qualcommax/ipq50xx/config-default: {syms}")
 
 print("RD28 integration complete.")
