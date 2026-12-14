@@ -71,6 +71,25 @@ Hay 135,6 MB en páginas asignadas rastreadas. Las partidas principales:
 3. **Reducir CE5 (pktlog, 512 entradas por radio)** si no se usa pktlog. Hay precedente en el perfil 256M de NSS‑EDMA, pero no se ha medido aquí.
 4. **JIT de BPF** (`net.core.bpf_jit_enable=0`): −2 MB si ningún filtro necesita velocidad **[hipótesis]**.
 
+### R10.3b `page_owner` 5 min → 1 h y correcciones de r10.1 **[medido]**
+
+- **Total rastreado:** 135 580 → 137 196 KiB, **+1,6 MB en 55 min** en la misma sesión de arranque.
+- **El crecimiento se concentra en un solo sitio:** +2 208 KiB en búferes page_frag de los CE de la radio **IPQ5018 (2,4 GHz)** (`ath11k_ahb_ce_tasklet` → `ath11k_ce_per_engine_service`). Además, +128 KiB en el anillo de estado del monitor.
+- Los CE de la QCN6122 (5 GHz, `ath11k_pcic_ce_tasklet`) **no crecen**.
+- **Con dos puntos no se distingue** una fuga lineal (~2 MB/h, que llevaría al OOM en aproximadamente un día) de una retención de páginas de 32 KiB que se estabiliza **[hipótesis]**. Lo de RX fixes 7/14 y 9/14 está en el camino REO/DP, no en el de CE, así que r10 no lo ataca.
+- La medida de `base` de Qwen (MemAvailable 37,2 MB, pool DMA 4 MiB) cae en el mismo grupo que las variantes con pool de 2M.
+
+**r10.1** = r10 + tres correcciones justificadas por ese volcado:
+
+1. **UBIFS sin zstd (−4 MB) [código + medido].**
+   - `ubifs_compressors_init` reserva dos streams zstd de 2 MiB al arrancar, se use o no.
+   - Contrapartida: en 6.18 UBIFS formatea con zstd si existe (`get_default_compressor`), así que un overlay escrito por r9/r10 no lo lee r10.1. **Instalación solo con `sysupgrade -n`.**
+   - Los overlays que cree r10.1 serán LZO y cualquier kernel futuro los lee.
+2. **Sin USB/ext4:** el DT de stock tiene `usb3@8A00000` *disabled*. Se quitan `kmod-usb3`, `dwc3`, `e2fsprogs`, `kmod-fs-ext4` y `losetup` (unos 0,7 MB de módulos medidos en r7, más flash).
+3. **`rd28-memlog`:** una línea cada 10 min en `/tmp/rd28-memlog` y `rd28-memlog slope` (kB/h). Mide la pendiente del crecimiento de los CE de 2,4 GHz sin `page_owner`.
+   - **Criterio:** si en 6–24 h la pendiente se mantiene cerca de −2 MB/h con el mismo número de clientes, es una fuga y se investigará el camino CE de AHB (r11).
+   - Si se aplana, es retención acotada.
+
 ### R10.4 Parches upstream revisados (lore, desde noviembre de 2026)
 
 - **Integrados:** RX fixes v4, monitor diferido y lock CE de AHB.

@@ -1,4 +1,4 @@
-# HANDOFF para Qwen — Xiaomi RD28 / OpenWrt r10 (CANDIDATO a firmware definitivo)
+# HANDOFF para Qwen — Xiaomi RD28 / OpenWrt r10.1 (CANDIDATO a firmware definitivo)
 
 **Desarrollo:** Claude (rama `claude/rd28-mainline`). **Pruebas físicas:** Qwen.
 
@@ -13,11 +13,25 @@
 > - **Respaldo:** r9 `base` (release `rd28-20261214-r9`).
 > - Análisis y decisiones: `docs/INFORME_COMPATIBILIDAD.md`, sección **R10**, que separa lo medido de lo pendiente.
 > - **Nada de r10 se ha probado aún en el equipo.**
-> - **Antes de empezar:** termina y entrega la prueba `pageowner` de 1 hora (volcados de 5 min y 1 h y `D-po-growth.txt`). r10 no se instala hasta entonces.
+> - **r10.1** = r10 + lo que justificó tu `pageowner` de 1 h:
+>   - UBIFS sin zstd (−4 MB; **instalar siempre con `sysupgrade -n`**);
+>   - sin paquetes USB/ext4;
+>   - `rd28-memlog`.
+> - Tu volcado de 1 h mostró +2,2 MB en los búferes CE de 2,4 GHz entre los 5 min y la hora; `rd28-memlog` dirá si sigue creciendo (informe, R10.3b).
+> - **Instala r10.1.** r10 queda publicado como alternativa y r9 `base` como respaldo.
 
-## Release a probar: r10 (pendiente)
+## Release a probar: r10.1 (pendiente)
 
-La tabla con enlaces y SHA256 se completa cuando termine la compilación de r10 en el CI.
+La tabla de r10.1 se completa cuando termine su compilación.
+
+Alternativa ya publicada, **r10** (`rd28-20261214-r10`, workflow run 49357590099, verificada por el CI):
+
+| Archivo | SHA256 |
+|---|---|
+| `openwrt-qualcommax-ipq50xx-xiaomi_rd28-r10-squashfs-sysupgrade.bin` | `2cca3b08e57f6899accfefe9ffeb94dd93bba04d95b54825dfcb7e6c556de782` |
+| `openwrt-qualcommax-ipq50xx-xiaomi_rd28-r10-initramfs-factory.ubi` | `8043aaf185b9c2efb26aaf7cf963f1a327702c25ea46c26372dfffb88e851d99` |
+| `openwrt-qualcommax-ipq50xx-xiaomi_rd28-r10-squashfs-factory.ubi` | `36f4100cc202fd2315ef223bdf3e08b59785be7c3e19b9556b75e2f5fc07ac92` |
+| `openwrt-qualcommax-ipq50xx-xiaomi_rd28-r10-initramfs-uImage.itb` | `e05ab8514a7077d12a07799408fb1bcd81caf791ba195210130eee6e8bf3d1fb` |
 
 ## 0. Reglas (sin cambios)
 
@@ -50,7 +64,7 @@ ssh root@192.168.50.1 'sha256sum /tmp/*r10*sysupgrade.bin; wifi down; sysupgrade
 
 - **Siempre con `-n`**, sin `-F`.
 - Tras el reinicio:
-  - `cat /etc/rd28-variant` debe dar `r10-r10`;
+  - `cat /etc/rd28-variant` debe dar `r10.1-r10`;
   - `cat /proc/cmdline` debe tener `coherent_pool=512K` y `ubi.mtd=rootfs_1`;
   - `fw_printenv | grep flag_`;
   - `logread | grep -E "rd28-wifi|rd28-tune"` debe mostrar `radios up`, `latch removed` y `vm.min_free_kbytes=16384`.
@@ -74,7 +88,13 @@ ssh root@192.168.50.1 'rd28-memsnap r10-5min'  > E-r10-5min.txt    # sin cliente
 # tráfico intenso Wi-Fi 5 GHz durante 10 min (paso D), luego:
 ssh root@192.168.50.1 'rd28-memsnap r10-load'  > E-r10-load.txt
 ssh root@192.168.50.1 'rd28-memsnap r10-1h'    > E-r10-1h.txt
+# a las 6 h y a las 24 h, con el mismo número de clientes:
+ssh root@192.168.50.1 'rd28-memlog show; rd28-memlog slope' > E-r10-memlog-6h.txt
 ```
+
+**Criterio de fuga:**
+- Si la pendiente de `rd28-memlog slope` se queda cerca de −2 MB/h durante 6–24 h sin cambiar de clientes, es una fuga: avisa.
+- Si se aplana, es retención acotada.
 
 **Criterio de 512K:**
 - `pool_size_*` se queda en 524288 o crece una sola vez;
