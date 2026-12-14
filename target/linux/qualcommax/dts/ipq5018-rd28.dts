@@ -22,7 +22,7 @@
  * Wi-Fi memory addresses intentionally follow OpenWrt (fw-memory-mode 1),
  * not the stock QSDK table: they are defined by the ath11k firmware that
  * OpenWrt ships (2.7.0.1), and every mainline IPQ5018 board uses them.
- * See docs/INFORME_COMPATIBILIDAD.md, "BDF address".
+ * See docs/INFORME_COMPATIBILIDAD.md, section "Direcciones BDF".
  *
  * No MAC address is hard-coded; see board.d/02_network.
  */
@@ -168,7 +168,8 @@
 	status = "okay";
 
 	assigned-clocks = <&uniphy0 UNIPHY_CLK_REF>;
-	assigned-clock-rates = <UNIPHY_REFCLK_25MHZ>;
+	/* 50 MHz: what every mainline IPQ5018 board with a 2500base-x link uses */
+	assigned-clock-rates = <UNIPHY_REFCLK_50MHZ>;
 };
 
 /* MAC0 -> internal GE PHY -> RJ45 (stock dp1, label MAC) */
@@ -359,7 +360,7 @@
 		/*   reserved:	*/	0 0>;
 };
 
-/* IPQ5018 integrated 2.4 GHz radio (stock: userpd1, board-id 0x24) */
+/* IPQ5018 integrated 2.4 GHz radio (stock: userpd1; cnss2.bdf_integrated=0x24, DT board_id 0x23) */
 &wifi {
 	status = "okay";
 
@@ -369,7 +370,7 @@
 	qcom,bdf-addr = <0x4c400000>;
 };
 
-/* QCN6122 5 GHz radio (stock: userpd2, board-id 0x60) */
+/* QCN6122 5 GHz radio (stock: userpd2; board_id 0x60) */
 &wifi1 {
 	status = "okay";
 

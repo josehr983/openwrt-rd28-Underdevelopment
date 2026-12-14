@@ -107,7 +107,7 @@ jobs:
           rsync -a files/ openwrt/files/
           # ath11k board data (generic stock BDFs -> board-2.bin, variant Xiaomi-RD28)
           python3 scripts/make-board2.py firmware/xiaomi_rd28 openwrt/files | tee logs/board2.txt
-          sha256sum openwrt/files/lib/firmware/ath11k/*/hw1.0/board-2.bin > logs/board2.sha256
+          sha256sum openwrt/files/lib/firmware/ath11k/*/hw1.0/board*.bin > logs/board2.sha256
           chmod +x openwrt/files/etc/uci-defaults/* openwrt/files/etc/hotplug.d/ieee80211/*
           git -C openwrt diff --stat
           git -C openwrt diff > logs/openwrt-rd28.diff
@@ -230,10 +230,12 @@ jobs:
           # Content checks inside the real root filesystem of the sysupgrade image
           rm -rf /tmp/su && mkdir -p /tmp/su
           tar -xf "$TARGET_DIR"/*-"$DEVICE"-squashfs-sysupgrade.bin -C /tmp/su
-          unsquashfs -q -d /tmp/su/root-x /tmp/su/sysupgrade-"$DEVICE"/root >/dev/null
+          # Extract only what is checked; tolerate unsquashfs warnings, the file checks below decide
+          unsquashfs -q -n -d /tmp/su/root-x /tmp/su/sysupgrade-"$DEVICE"/root \
+            lib/firmware/ath11k etc/board.d lib/upgrade etc/uci-defaults etc/hotplug.d >/dev/null 2>&1 || true
           RX=/tmp/su/root-x
-          ( cd "$RX" && sha256sum lib/firmware/ath11k/*/hw1.0/board-2.bin ) | tee "$GITHUB_WORKSPACE/logs/image-board2.sha256"
-          ( cd "$GITHUB_WORKSPACE/openwrt/files" && sha256sum lib/firmware/ath11k/*/hw1.0/board-2.bin ) > /tmp/expected-board2
+          ( cd "$RX" && sha256sum lib/firmware/ath11k/*/hw1.0/board*.bin ) | tee "$GITHUB_WORKSPACE/logs/image-board2.sha256"
+          ( cd "$GITHUB_WORKSPACE/openwrt/files" && sha256sum lib/firmware/ath11k/*/hw1.0/board*.bin ) > /tmp/expected-board2
           diff /tmp/expected-board2 "$GITHUB_WORKSPACE/logs/image-board2.sha256" || { echo "::error::board-2.bin in image differs from generated one"; exit 1; }
           for f in etc/uci-defaults/90-rd28-bolivia etc/hotplug.d/ieee80211/90-rd28-country; do
             [ -e "$RX/$f" ] || [ -e "$RX/rom/$f" ] || { echo "::error::$f missing from rootfs"; exit 1; }
