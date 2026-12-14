@@ -9,7 +9,22 @@
 
 ## Release a probar: `rd28-20261214-r5`
 
-<!-- R5_RELEASE_TABLE -->
+https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/tag/rd28-20261214-r5
+
+| Archivo | Uso | SHA256 |
+|---|---|---|
+| [`openwrt-qualcommax-ipq50xx-xiaomi_rd28-initramfs-uImage.itb`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r5/openwrt-qualcommax-ipq50xx-xiaomi_rd28-initramfs-uImage.itb) | Arranque en RAM por TFTP (fase 3, opción A) | `030007ee057c09b3580a649a42c86d9552ed032d35bfaa86c2afb60717f25a6a` |
+| [`openwrt-qualcommax-ipq50xx-xiaomi_rd28-initramfs-factory.ubi`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r5/openwrt-qualcommax-ipq50xx-xiaomi_rd28-initramfs-factory.ubi) | initramfs en `rootfs_1` (fase 3, opción B) | `da4cec326267eeef485d7fde6e733dd60e6cec64655e79fdf9bbda48ed81782e` |
+| [`openwrt-qualcommax-ipq50xx-xiaomi_rd28-squashfs-factory.ubi`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r5/openwrt-qualcommax-ipq50xx-xiaomi_rd28-squashfs-factory.ubi) | Instalación permanente (fase 5) | `3dc6eca5e877cd09ed5bba46fea376266a78c234a525100cba3325021e5bbf6e` |
+| [`openwrt-qualcommax-ipq50xx-xiaomi_rd28-squashfs-sysupgrade.bin`](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r5/openwrt-qualcommax-ipq50xx-xiaomi_rd28-squashfs-sysupgrade.bin) | Actualizar desde OpenWrt ya instalado | `506afef350ccbdffd0d3329fc0f409a13dae8ed1995be088eae4066a7572fa43` |
+
+OpenWrt `c3911edfb70a827f6bd136573628031ef2217b5d` (kernel 6.18.67) · feeds packages `2cdd21341ffaff7d5c3f77776962ab0100c2267f`, luci `87d7143d757972ffe29e266bb2f84a26cec22b51` · workflow run 49199880768 · [registro completo](https://github.com/josehr983/openwrt-rd28-Underdevelopment/releases/download/rd28-20261214-r5/build.log.xz).
+
+**Verificado sin hardware, dentro de la imagen:**
+- FIT por defecto `config@mp03.3`.
+- DTB: `boot-args` = `<2 4 2 0x12 0 0>` (idéntico a stock); `motorcomm,yt9215` en MDIO1 0x1D; uniphy a 50 MHz.
+- Kernel con `CONFIG_NET_DSA_YT92XX=y` y `drivers/net/dsa/yt921x.o` compilado.
+- En el rootfs: `board-2.bin` y `board.bin` de las dos radios, idénticos a los generados.
 
 Las releases r3 y r4 quedan obsoletas: no tienen datos de placa Wi‑Fi y describen mal Ethernet y el `boot-args` del QCN6122.
 
