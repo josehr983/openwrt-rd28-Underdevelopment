@@ -1,0 +1,31 @@
+#!/bin/sh
+# Xiaomi RD28: optional IRQ placement, for A/B throughput tests. Runtime only
+# (lost on reboot); nothing calls it by default.
+#   rd28-irqaffinity show    where every Wi-Fi/Ethernet IRQ runs now
+#   rd28-irqaffinity split   5 GHz radio (QCN6122) IRQs -> CPU1, rest stays on CPU0
+#   rd28-irqaffinity reset   every listed IRQ back to both CPUs (mask 3)
+# On a live r7 unit every hardware IRQ (eth0, eth1, both radios) ran on CPU0:
+# TASKLET 1062633 on CPU0 vs 0 on CPU1. The QCN6122 IRQs are GIC hwirq 448-460
+# (ce0-ce5 and DP_EXT_IRQ of wifi1 in ipq5018-qcn6122.dtsi); the IPQ5018
+# radio is 324-370 and the Ethernet MACs 133 (eth0) and 141 (eth1).
+
+list() {  # irq hwirq name...
+	awk 'NR>1 && $1 ~ /^[0-9]+:$/ { n=split($0,f," "); for (i=2;i<=n;i++) if (f[i]=="GIC-0") { hw=f[i+1]; name=""; for (j=i+3;j<=n;j++) name=name " " f[j]; sub(":","",$1); print $1, hw, name; break } }' /proc/interrupts |
+	awk '($2>=448 && $2<=460) || ($2>=324 && $2<=370) || $2==133 || $2==141'
+}
+
+case "$1" in
+show|"")
+	list | while read -r irq hw name; do
+		printf "irq %-3s hw %-3s cpus=%-4s %s\n" "$irq" "$hw" "$(cat /proc/irq/$irq/effective_affinity_list 2>/dev/null || cat /proc/irq/$irq/smp_affinity_list)" "$name"
+	done ;;
+split)
+	list | while read -r irq hw name; do
+		[ "$hw" -ge 448 ] && [ "$hw" -le 460 ] && echo 2 > /proc/irq/$irq/smp_affinity && echo "irq $irq ($name) -> CPU1"
+	done ;;
+reset)
+	list | while read -r irq hw name; do echo 3 > /proc/irq/$irq/smp_affinity 2>/dev/null; done
+	echo "reset to mask 3" ;;
+*)
+	echo "usage: $0 show|split|reset"; exit 1 ;;
+esac

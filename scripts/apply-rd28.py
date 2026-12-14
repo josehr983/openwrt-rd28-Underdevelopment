@@ -104,10 +104,12 @@ if "Device/xiaomi_rd28" not in data:
 net = IPQ50 / "etc/board.d/02_network"
 insert_after_nth(net, "\tcase $board in\n", 1,
     "\txiaomi,rd28)\n"
-    "\t\t# eth0 = IPQ5018 GE PHY jack (WAN); lan1-lan5 = YT9215 ports behind eth1\n"
-    "\t\tucidef_set_interfaces_lan_wan \"lan1 lan2 lan3 lan4 lan5\" \"eth0\"\n"
+    "\t\t# r9: four jacks (lan1 = top .. lan4 = bottom) on YT9215 behind eth1.\n"
+    "\t\t# eth0 is the GE PHY wired back to back to switch PHY4, not a jack:\n"
+    "\t\t# it stays out of every bridge. No WAN by default (assign a jack).\n"
+    "\t\tucidef_set_interface_lan \"lan1 lan2 lan3 lan4\"\n"
     "\t\t;;\n",
-    "xiaomi,rd28)\n\t\t# eth0 = IPQ5018 GE PHY jack")
+    "xiaomi,rd28)\n\t\t# r9: four jacks")
 insert_after_nth(net, "\tcase $board in\n", 2,
     "\txiaomi,rd28)\n"
     "\t\t# MACs from ART (validated), else from the U-Boot env. Never hard-coded.\n"
@@ -124,7 +126,6 @@ insert_after_nth(net, "\tcase $board in\n", 2,
     "\t\trd28_mac_ok \"$wan_mac\" || wan_mac=$(mtd_get_mac_ascii \"$env\" ethaddr 2>/dev/null)\n"
     "\t\trd28_mac_ok \"$lan_mac\" || lan_mac=$(mtd_get_mac_ascii \"$env\" eth1addr 2>/dev/null)\n"
     "\t\tif rd28_mac_ok \"$wan_mac\"; then\n"
-    "\t\t\tucidef_set_interface_macaddr \"wan\" \"$wan_mac\"\n"
     "\t\t\tucidef_set_network_device_mac \"eth0\" \"$wan_mac\"\n"
     "\t\t\tucidef_set_label_macaddr \"$wan_mac\"\n"
     "\t\tfi\n"
@@ -348,8 +349,10 @@ elif variant == "fwmode2":
 elif variant == "pageowner":
     kconfig_add(["CONFIG_PAGE_OWNER=y", "CONFIG_PAGE_EXTENSION=y", "CONFIG_STACKTRACE=y",
                  "CONFIG_STACKDEPOT=y", "# CONFIG_PAGE_TABLE_CHECK is not set",
-                 "# CONFIG_DEBUG_PAGEALLOC is not set", "# CONFIG_PAGE_POISONING is not set"],
-                "page_owner")
+                 "# CONFIG_DEBUG_PAGEALLOC is not set", "# CONFIG_PAGE_POISONING is not set",
+                 # /proc/slabinfo (the live r7 kernel has none); no debugging turned on
+                 "CONFIG_SLUB_DEBUG=y", "# CONFIG_SLUB_DEBUG_ON is not set"],
+                "page_owner + slabinfo")
     insert_after(dts, "coherent_pool=2M earlycon", " page_owner=on", "page_owner=on")
 print(f"variant: {variant}")
 

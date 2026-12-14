@@ -28,7 +28,11 @@ echo "=== vmstat (selected)"
 grep -E "^(nr_free_pages|nr_slab_reclaimable|nr_slab_unreclaimable|nr_kernel_stack|nr_page_table_pages|nr_shmem|nr_file_pages|nr_anon_pages|nr_unevictable|nr_kernel_misc_reclaimable|pgalloc_dma|pgalloc_normal|allocstall|compact_stall|compact_fail|compact_success|pgmigrate_success|oom_kill|kswapd)" /proc/vmstat
 
 echo "=== slabinfo top 25 by memory (KiB = num_slabs * pagesperslab * 4)"
-awk 'NR>2 { kib=$15*$6*4; printf "%8d KiB  %-28s active=%s total=%s objsize=%s\n", kib, $1, $2, $3, $4 }' /proc/slabinfo 2>/dev/null | sort -rn | head -n 25
+if [ -r /proc/slabinfo ]; then
+	awk 'NR>2 { kib=$15*$6*4; printf "%8d KiB  %-28s active=%s total=%s objsize=%s\n", kib, $1, $2, $3, $4 }' /proc/slabinfo | sort -rn | head -n 25
+else
+	echo "(no /proc/slabinfo in this kernel: CONFIG_SLUB_DEBUG is off; Slab cannot be split per cache)"
+fi
 
 echo "=== DMA / reserved memory (boot log)"
 dmesg | grep -E "DMA: preallocated|Memory: |Reserved memory|reserved mem|cma:|ramoops|swiotlb|software IO TLB" | head -n 30
@@ -41,6 +45,7 @@ for d in /proc/[0-9]*; do
 	[ -n "$r" ] && echo "$r $(cat "$d/comm" 2>/dev/null)"
 done | sort -rn | head -n 15
 echo "=== tmpfs"; df -k /tmp /dev/shm 2>/dev/null
-echo "=== modules"; lsmod | awk '{s+=$2; print} END{print "total module size: " s " bytes"}' | tail -n 40
+echo "=== modules (core size, KiB; lsmod fuses columns for large refcounts)"
+for m in /sys/module/*/coresize; do echo "$(( $(cat "$m") / 1024 )) $(basename "$(dirname "$m")")"; done | sort -rn | awk '{s+=$1; if (NR<=15) print} END{print "total: " s " KiB"}'
 [ -e /sys/kernel/debug/page_owner ] && echo "=== page_owner available: stream it to the PC (see header)"
 echo "=== end $LABEL"
