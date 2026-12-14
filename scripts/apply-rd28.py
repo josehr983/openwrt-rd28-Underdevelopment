@@ -52,7 +52,11 @@ def insert_after_nth(path, anchor, nth, text, marker):
 
 
 # --- 1. DTS -----------------------------------------------------------------
-src = repo / "target/linux/qualcommax/dts/ipq5018-rd28.dts"
+# RD28-NSS branch: RD28_TREE=nss builds on kuncy7/openwrt-nss-edma, whose
+# Wi-Fi bindings (multi-PD in ath11k), NSS regions and DMA pool differ.
+import os
+NSS = os.environ.get("RD28_TREE", "mainline") == "nss"
+src = repo / "target/linux/qualcommax/dts" / ("ipq5018-rd28-nss.dts" if NSS else "ipq5018-rd28.dts")
 dst = QCAX / "dts/ipq5018-rd28.dts"
 if not (QCAX / "dts/ipq5018-qcn6122.dtsi").exists():
     die("ipq5018-qcn6122.dtsi missing: this OpenWrt revision has no QCN6122 support")
@@ -233,9 +237,8 @@ print(f"+ target/linux/qualcommax/ipq50xx/config-default: {syms}")
 #   tz4m       + &tz_region widened from 2 MiB to the 4 MiB the stock DT reserves
 #   fwmode2    + qcom,ath11k-fw-memory-mode = <2> on both radios
 #   pageowner  + CONFIG_PAGE_OWNER and page_owner=on (diagnostic; costs RAM)
-import os
-VARIANTS = ("base", "rxfix", "monlazy", "cpool2m", "cpool512k", "tz4m", "fwmode2", "pageowner")
-variant = os.environ.get("RD28_VARIANT", "base")
+VARIANTS = ("nss0",) if NSS else ("base", "rxfix", "monlazy", "cpool2m", "cpool512k", "tz4m", "fwmode2", "pageowner")
+variant = os.environ.get("RD28_VARIANT", "nss0" if NSS else "base")
 if variant not in VARIANTS:
     die(f"unknown RD28_VARIANT {variant!r} (one of {', '.join(VARIANTS)})")
 
@@ -265,8 +268,9 @@ kconfig_add(["CONFIG_PSTORE=y", "CONFIG_PSTORE_RAM=y", "CONFIG_PSTORE_CONSOLE=y"
              "# CONFIG_PSTORE_FTRACE is not set", "# CONFIG_PSTORE_BLK is not set"], "pstore/ramoops")
 
 dts = QCAX / "dts/ipq5018-rd28.dts"
-BOOTARGS = '		bootargs-append = " root=/dev/ubiblock0_1 swiotlb=1 coherent_pool=2M'
-insert_after(dts, BOOTARGS, ' earlycon', 'coherent_pool=2M earlycon')
+POOL = "512K" if NSS else "2M"
+BOOTARGS = '		bootargs-append = " root=/dev/ubiblock0_1 swiotlb=1 coherent_pool=' + POOL
+insert_after(dts, BOOTARGS, ' earlycon', f'coherent_pool={POOL} earlycon')
 insert_after(dts, '		stdout-path = "serial0:115200n8";\n	};\n',
     "\n"
     "	/*\n"
@@ -299,8 +303,11 @@ def copy_patches(sub, dst_dir):
         shutil.copyfile(src, dst)
         print(f"+ {dst.relative_to(ow)}")
 
-# --- 9. LKML low-memory DP ring profile for ath11k (every r8 variant) ----------
-copy_patches("lowmem", athp)
+# --- 9. LKML low-memory DP ring profile for ath11k (every mainline r8 variant) -
+# Not on the NSS tree: its ath11k picks a 256M host memory profile itself
+# (nss-extra/ath11k/999-998) and its DP code differs.
+if not NSS:
+    copy_patches("lowmem", athp)
 
 # --- 10. The one change of this variant -----------------------------------------
 def dts_sub(old, new, marker):
