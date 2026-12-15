@@ -1,0 +1,228 @@
+From: RD28-NSS Development <rd28@openwrt.local>
+Subject: [PATCH] net: dsa: add an 802.1Q VLAN-based tag driver for Motorcomm YT921x
+
+The 8-byte Motorcomm YT921x extended CPU tag (EtherType 0x9988) is understood
+by the switch and tag_yt921x alone, so a hardware offload engine on the
+conduit's MAC that only parses standard 802.1Q frames (such as IPQ5018 NSS)
+cannot follow DSA user-port traffic.
+
+Add tag_yt921x_8021q on top of the kernel tag_8021q framework using the same
+wire convention as tag_an8855_8021q / tag_qca_8021q / tag_rtl8365mb_8021q:
+standalone ports use VID 3072+port, VLAN-unaware bridges use 3088+n, 802.1Q
+uppers carry their own VID directly, and VLAN-aware bridges forward on
+their bridge VLANs (with READ_ONCE(dp->bridge) guarding concurrent leave).
+
+Signed-off-by: RD28-NSS Development <rd28@openwrt.local>
+---
+--- a/include/net/dsa.h
++++ b/include/net/dsa.h
+@@ -62,6 +62,7 @@ struct tc_action;
+ #define DSA_TAG_PROTO_YT921X_VALUE		32
+ #define DSA_TAG_PROTO_YT922X_VALUE		33
+ #define DSA_TAG_PROTO_YT922X_4B_VALUE		34
+ #define DSA_TAG_PROTO_QCA_ETYPE_VALUE		35
++#define DSA_TAG_PROTO_YT921X_8021Q_VALUE	39
+ 
+ enum dsa_tag_protocol {
+ 	DSA_TAG_PROTO_NONE		= DSA_TAG_PROTO_NONE_VALUE,
+@@ -101,7 +102,8 @@ enum dsa_tag_protocol {
+ 	DSA_TAG_PROTO_YT921X		= DSA_TAG_PROTO_YT921X_VALUE,
+ 	DSA_TAG_PROTO_YT922X		= DSA_TAG_PROTO_YT922X_VALUE,
+ 	DSA_TAG_PROTO_YT922X_4B		= DSA_TAG_PROTO_YT922X_4B_VALUE,
+ 	DSA_TAG_PROTO_QCA_ETYPE		= DSA_TAG_PROTO_QCA_ETYPE_VALUE,
++	DSA_TAG_PROTO_YT921X_8021Q	= DSA_TAG_PROTO_YT921X_8021Q_VALUE,
+ };
+ 
+ struct dsa_switch;
+--- a/net/dsa/Kconfig
++++ b/net/dsa/Kconfig
+@@ -228,6 +228,13 @@ config NET_DSA_TAG_YT922X
+ 	tristate "Tag driver for Motorcomm YT922x switches"
+ 	help
+ 	  Say Y or M if you want to enable support for tagging frames for
+ 	  Motorcomm YT922x switches.
+ 
++config NET_DSA_TAG_YT921X_8021Q
++	tristate "Tag driver for Motorcomm YT921x switches, using VLAN"
++	help
++	  Say Y or M if you want to enable support for tagging frames for
++	  Motorcomm YT921x switches using 802.1Q VLAN tags instead of the
++	  Motorcomm extended CPU tag.
++
+ endif
+--- a/net/dsa/Makefile
++++ b/net/dsa/Makefile
+@@ -44,6 +44,7 @@ obj-$(CONFIG_NET_DSA_TAG_TRAILER) += tag_trailer.o
+ obj-$(CONFIG_NET_DSA_TAG_VSC73XX_8021Q) += tag_vsc73xx_8021q.o
+ obj-$(CONFIG_NET_DSA_TAG_XRS700X) += tag_xrs700x.o
+ obj-$(CONFIG_NET_DSA_TAG_YT921X) += tag_yt921x.o
+ obj-$(CONFIG_NET_DSA_TAG_YT922X) += tag_yt922x.o
++obj-$(CONFIG_NET_DSA_TAG_YT921X_8021Q) += tag_yt921x_8021q.o
+ 
+ # for tracing framework to find trace.h
+ CFLAGS_trace.o := -I$(src)
+--- /dev/null
++++ b/net/dsa/tag_yt921x_8021q.c
+@@ -0,0 +1,162 @@
++// SPDX-License-Identifier: GPL-2.0
++/* 802.1Q VLAN-based tag driver for Motorcomm YT921x switches, built on the
++ * tag_8021q framework so frames over the CPU conduit stay standard 802.1Q
++ * that hardware accelerators (such as IPQ5018 NSS) can parse natively.
++ */
++#include <linux/dsa/8021q.h>
++#include <linux/if_bridge.h>
++#include <linux/if_vlan.h>
++#include <net/dsa.h>
++
++#include "tag.h"
++#include "tag_8021q.h"
++
++#define YT921X_8021Q_NAME "yt921x-8021q"
++
++static struct net_device *yt921x_8021q_vlan_upper_of(struct net_device *dev,
++						     __be16 proto, u16 vid)
++{
++	struct net_device *upper;
++	struct list_head *iter;
++
++	netdev_for_each_upper_dev_rcu(dev, upper, iter) {
++		if (is_vlan_dev(upper) && vlan_dev_vlan_proto(upper) == proto &&
++		    vlan_dev_vlan_id(upper) == vid)
++			return upper;
++	}
++
++	return NULL;
++}
++
++static bool yt921x_8021q_upper_tagged(struct sk_buff *skb,
++				      struct net_device *netdev)
++{
++	u16 tci;
++
++	if (skb_vlan_tag_present(skb))
++		return !vid_is_dsa_8021q(skb_vlan_tag_get_id(skb));
++
++	if (skb->offload_fwd_mark || skb->protocol != htons(ETH_P_8021Q) ||
++	    __vlan_get_tag(skb, &tci))
++		return false;
++
++	tci &= VLAN_VID_MASK;
++	return !vid_is_dsa_8021q(tci) &&
++	       yt921x_8021q_vlan_upper_of(netdev, htons(ETH_P_8021Q), tci);
++}
++
++static struct sk_buff *yt921x_8021q_xmit(struct sk_buff *skb,
++					 struct net_device *netdev)
++{
++	struct dsa_port *dp = dsa_user_to_port(netdev);
++	u16 queue_mapping = skb_get_queue_mapping(skb);
++	u16 tx_vid = dsa_tag_8021q_standalone_vid(dp);
++	u8 pcp;
++
++	if (skb->offload_fwd_mark) {
++		/* dsa_port_bridge_destroy() clears dp->bridge while frames
++		 * are still on their way here, so read it once.
++		 */
++		const struct dsa_bridge *bridge = READ_ONCE(dp->bridge);
++
++		if (unlikely(!bridge))
++			return NULL;
++
++		if (br_vlan_enabled(bridge->dev))
++			return skb;
++
++		tx_vid = dsa_tag_8021q_bridge_vid(bridge->num);
++	}
++
++	if (yt921x_8021q_upper_tagged(skb, netdev))
++		return skb;
++
++	pcp = netdev_txq_to_tc(netdev, queue_mapping);
++
++	return dsa_8021q_xmit(skb, netdev, ETH_P_8021Q,
++			      ((pcp << VLAN_PRIO_SHIFT) | tx_vid));
++}
++
++static struct net_device *yt921x_8021q_find_vlan_upper(struct net_device *conduit,
++						       __be16 proto, u16 vid)
++{
++	struct dsa_port *cpu_dp = conduit->dsa_ptr;
++	struct dsa_port *dp;
++
++	dsa_tree_for_each_user_port(dp, cpu_dp->dst) {
++		if (dp->cpu_dp != cpu_dp)
++			continue;
++		if (yt921x_8021q_vlan_upper_of(dp->user, proto, vid))
++			return dp->user;
++	}
++
++	return NULL;
++}
++
++static struct net_device *yt921x_8021q_find_bridge_vlan(struct net_device *conduit,
++							u16 vid)
++{
++	struct dsa_port *cpu_dp = conduit->dsa_ptr;
++	struct bridge_vlan_info vinfo;
++	struct dsa_port *dp;
++
++	dsa_tree_for_each_user_port(dp, cpu_dp->dst) {
++		if (dp->cpu_dp != cpu_dp || !dp->user || !dp->bridge ||
++		    !dsa_port_is_vlan_filtering(dp))
++			continue;
++		if (dp->stp_state != BR_STATE_LEARNING &&
++		    dp->stp_state != BR_STATE_FORWARDING)
++			continue;
++		if (!br_vlan_get_info_rcu(dp->user, vid, &vinfo))
++			return dp->user;
++	}
++
++	return NULL;
++}
++
++static struct sk_buff *yt921x_8021q_rcv(struct sk_buff *skb,
++					struct net_device *netdev)
++{
++	int src_port = -1, switch_id = -1, vbid = -1, vid = -1;
++
++	if (unlikely(eth_hdr(skb)->h_proto == htons(ETH_P_PAUSE)))
++		return NULL;
++
++	dsa_8021q_rcv(skb, &src_port, &switch_id, &vbid, &vid);
++
++	if (vid >= 0 && !vid_is_dsa_8021q(vid) && skb_vlan_tag_present(skb)) {
++		skb->dev = yt921x_8021q_find_vlan_upper(netdev, skb->vlan_proto, vid);
++		if (!skb->dev)
++			skb->dev = yt921x_8021q_find_bridge_vlan(netdev, vid);
++	} else {
++		skb->dev = dsa_tag_8021q_find_user(netdev, src_port, switch_id,
++						   vid, vbid);
++	}
++
++	if (!skb->dev) {
++		net_warn_ratelimited("%s: dropped frame from %pM proto 0x%04x: src_port=%d switch_id=%d vid=%d vbid=%d\n",
++				     netdev->name, eth_hdr(skb)->h_source,
++				     ntohs(eth_hdr(skb)->h_proto), src_port,
++				     switch_id, vid, vbid);
++		return NULL;
++	}
++
++	dsa_default_offload_fwd_mark(skb);
++
++	return skb;
++}
++
++static const struct dsa_device_ops yt921x_8021q_netdev_ops = {
++	.name			= YT921X_8021Q_NAME,
++	.proto			= DSA_TAG_PROTO_YT921X_8021Q,
++	.xmit			= yt921x_8021q_xmit,
++	.rcv			= yt921x_8021q_rcv,
++	.needed_headroom	= VLAN_HLEN,
++	.promisc_on_conduit	= true,
++};
++
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("DSA tag driver for Motorcomm YT921x switches, using VLAN");
++MODULE_ALIAS_DSA_TAG_DRIVER(DSA_TAG_PROTO_YT921X_8021Q, YT921X_8021Q_NAME);
++
++module_dsa_tag_driver(yt921x_8021q_netdev_ops);

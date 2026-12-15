@@ -1,0 +1,31 @@
+#!/bin/sh
+# Xiaomi RD28 r11-NSS defaults: configure 256 MiB NSS profile, firmware 12.2,
+# RPS, and variant-appropriate Wi-Fi offload (after 99-nss-topology or before commit).
+
+[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "xiaomi,rd28" ] || exit 0
+[ -x /etc/init.d/nss ] || exit 0
+
+variant="$(cat /etc/rd28-variant 2>/dev/null || true)"
+wifi_offload='1'
+case "$variant" in
+*-nss2) wifi_offload='0' ;;
+*-nss3) wifi_offload='1' ;;
+esac
+
+touch /etc/config/nss
+uci -q get nss.general >/dev/null || uci set nss.general=nss
+
+uci -q batch <<EOF
+set nss.general.firmware='12.2'
+set nss.general.mem_profile='256m'
+set nss.general.enable_rps='1'
+set nss.general.wifi_offload='$wifi_offload'
+set firewall.@defaults[0].flow_offloading='0'
+set firewall.@defaults[0].flow_offloading_hw='0'
+set network.globals.packet_steering='0'
+commit nss
+commit firewall
+commit network
+EOF
+
+exit 0

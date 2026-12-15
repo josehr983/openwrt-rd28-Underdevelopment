@@ -48,4 +48,21 @@ else
 	dmesg | grep -iE "pstore|ramoops" | head -n 5
 fi
 
+echo "=== NSS"
+if [ -x /etc/init.d/nss ] || [ -d /sys/kernel/debug/qca-nss-drv ] || [ -d /sys/module/qca_nss_drv ]; then
+	uci -q show nss.general 2>/dev/null || echo "(no nss uci)"
+	echo "eth1 tagging: $(cat /sys/class/net/eth1/dsa/tagging 2>/dev/null || echo -)"
+	[ -x /usr/sbin/nss-dwmac-probe ] && { echo "--- nss-dwmac-probe"; /usr/sbin/nss-dwmac-probe 2>/dev/null; }
+	[ -r /sys/kernel/debug/qca-dwmac-nss/status ] && { echo "--- qca-dwmac-nss"; cat /sys/kernel/debug/qca-dwmac-nss/status 2>/dev/null; }
+	[ -r /sys/kernel/debug/qca-dsa-nss/status ] && { echo "--- qca-dsa-nss"; cat /sys/kernel/debug/qca-dsa-nss/status 2>/dev/null; }
+	echo "ath11k params: nss_offload=$(cat /sys/module/ath11k/parameters/nss_offload 2>/dev/null || echo -) frame_mode=$(cat /sys/module/ath11k/parameters/frame_mode 2>/dev/null || echo -) mem_profile=$(cat /sys/module/ath11k/parameters/mem_profile 2>/dev/null || echo -)"
+	echo "qca_nss_drv params: firmware=$(cat /sys/module/qca_nss_drv/parameters/firmware 2>/dev/null || echo -) mem_profile=$(cat /sys/module/qca_nss_drv/parameters/mem_profile 2>/dev/null || echo -)"
+	[ -r /sys/kernel/debug/qca-nss-drv/stats/n2h ] && grep -iE "drv_nss_skb_count|num_tx_pkts|num_rx_pkts" /sys/kernel/debug/qca-nss-drv/stats/* 2>/dev/null | head -n 20
+	[ -x /usr/sbin/nss-status ] && { echo "--- nss-status"; /usr/sbin/nss-status 2>/dev/null | head -n 45; }
+	echo "--- NSS/Wi-Fi IRQs"
+	grep -E "nss|ce[0-9]|eth1" /proc/interrupts 2>/dev/null || true
+else
+	echo "(no NSS runtime in this build)"
+fi
+
 echo "=== dmesg (errors)"; dmesg | grep -iE "error|fail|oops|panic|oom|ath11k|q6|smem" | tail -n 60

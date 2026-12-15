@@ -2,9 +2,9 @@ name: Build RD28-NSS (experimental, kuncy7/openwrt-nss-edma tree)
 
 # Independent experimental branch. Never shares tags, caches or artifacts
 # with the mainline RD28 builds. Staged: see docs/RD28_NSS_PLAN.md.
-#   nss0  host parity: this tree's kernel, ath11k (multi-PD, 256M profile,
-#         fw mode 2), DTS regions and coherent_pool=512K; no NSS packages,
-#         YT9215 on the plain stmmac conduit with its native tag.
+#   nss2  wired NSS: IPQ5018 NSS + YT9215S (yt921x-8021q) + NAT + PPPoE + SQM;
+#         host Wi-Fi by default (wifi_offload=0), ATH11K_NSS_SUPPORT compiled in.
+#   nss3  full NSS: nss2 + Wi-Fi offload enabled (wifi_offload=1) + 256M slim pools.
 
 on:
   workflow_dispatch:
@@ -22,8 +22,9 @@ on:
     paths:
       - ".github/workflows/build-rd28-nss.yml"
       - "target/**"
+      - "patches/**"
       - "scripts/**"
-      - "config/rd28-nss.diffconfig"
+      - "config/rd28-nss*.diffconfig"
       - "files/**"
       - "firmware/**"
       - "RELEASE-NSS"
@@ -52,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [nss0]
+        variant: [nss2, nss3]
     env:
       RD28_VARIANT: ${{ matrix.variant }}
     steps:
@@ -101,10 +102,10 @@ jobs:
             echo "feed $f $rev" | tee -a "$GITHUB_WORKSPACE/logs/revisions.txt"
           done
           ./scripts/feeds update -i
-          ./scripts/feeds install -p luci luci luci-i18n-base-es luci-i18n-firewall-es luci-proto-wireguard \
+          ./scripts/feeds install -p luci luci luci-ssl luci-i18n-base-es luci-i18n-firewall-es luci-proto-wireguard \
             luci-app-wol luci-i18n-wol-es 2>&1 | tee -a "$GITHUB_WORKSPACE/logs/feeds.log"
-          ./scripts/feeds install -p packages nano iperf3 etherwake 2>&1 | tee -a "$GITHUB_WORKSPACE/logs/feeds.log"
-          # nss0: nothing from the nss feed yet (later stages install it)
+          ./scripts/feeds install -p packages nano iperf3 etherwake sqm-scripts 2>&1 | tee -a "$GITHUB_WORKSPACE/logs/feeds.log"
+          ./scripts/feeds install -a -p nss 2>&1 | tee -a "$GITHUB_WORKSPACE/logs/feeds.log"
           if grep -qiE "recursive dependency|circular" "$GITHUB_WORKSPACE/logs/feeds.log"; then
             echo "::error::Recursive dependency reported by feeds"; exit 1
           fi
@@ -123,16 +124,26 @@ jobs:
       - name: Configure
         working-directory: openwrt
         run: |
-          cp "$GITHUB_WORKSPACE/config/rd28-nss.diffconfig" .config
+          cat "$GITHUB_WORKSPACE/config/rd28-nss.diffconfig" \
+              "$GITHUB_WORKSPACE/config/rd28-nss-wired.diffconfig" > .config
+          if [ "$RD28_VARIANT" = "nss3" ]; then
+            cat "$GITHUB_WORKSPACE/config/rd28-nss-wifi.diffconfig" >> .config
+          fi
           make defconfig 2>&1 | tee "$GITHUB_WORKSPACE/logs/defconfig.log"
           for sym in CONFIG_TARGET_qualcommax_ipq50xx_DEVICE_xiaomi_rd28 CONFIG_TARGET_ROOTFS_INITRAMFS \
-                     CONFIG_PACKAGE_luci CONFIG_PACKAGE_kmod-ath11k-ahb CONFIG_PACKAGE_ath11k-firmware-ipq5018-qcn6122 \
-                     CONFIG_TARGET_DEFAULT_LAN_IP_FROM_PREINIT CONFIG_PACKAGE_uboot-envtools; do
+                     CONFIG_PACKAGE_luci CONFIG_PACKAGE_luci-ssl CONFIG_PACKAGE_wpad-mbedtls \
+                     CONFIG_PACKAGE_kmod-ath11k-ahb CONFIG_PACKAGE_ath11k-firmware-ipq5018-qcn6122 \
+                     CONFIG_TARGET_DEFAULT_LAN_IP_FROM_PREINIT CONFIG_PACKAGE_uboot-envtools \
+                     CONFIG_PACKAGE_nss-tools-dwmac \
+                     CONFIG_NSS_MEM_PROFILE_LOW CONFIG_NSS_FIRMWARE_VERSION_12_2 \
+                     CONFIG_PACKAGE_kmod-qca-nss-drv-pppoe CONFIG_PACKAGE_kmod-qca-nss-drv-qdisc \
+                     CONFIG_PACKAGE_sqm-scripts-nss CONFIG_PACKAGE_MAC80211_NSS_SUPPORT \
+                     CONFIG_ATH11K_NSS_SUPPORT; do
             grep -qx "${sym}=y" .config || { echo "::error::$sym is not selected after defconfig"; exit 1; }
           done
-          # stage nss0: no NSS runtime in the image
-          if grep -qE "^CONFIG_PACKAGE_kmod-qca-nss-drv=y|^CONFIG_PACKAGE_kmod-qca-nss-ecm=y" .config; then
-            echo "::error::nss0 must not contain the NSS runtime"; exit 1
+          grep -qx "CONFIG_NET_DSA_TAG_YT921X_8021Q=y" target/linux/qualcommax/ipq50xx/config-default || { echo "::error::CONFIG_NET_DSA_TAG_YT921X_8021Q missing in kernel config-default"; exit 1; }
+          if [ "$RD28_VARIANT" = "nss3" ]; then
+            grep -qx "CONFIG_ATH11K_NSS_MEM_PROFILE_256M=y" .config || { echo "::error::CONFIG_ATH11K_NSS_MEM_PROFILE_256M is not selected"; exit 1; }
           fi
           ./scripts/diffconfig.sh > "$GITHUB_WORKSPACE/logs/final.diffconfig"
           echo "CONFIG_HASH=$(sha256sum .config | cut -c1-16)" >> "$GITHUB_ENV"
@@ -219,14 +230,21 @@ jobs:
           rm -rf /tmp/su && mkdir -p /tmp/su
           tar -xf "$TARGET_DIR"/*-"$DEVICE"-squashfs-sysupgrade.bin -C /tmp/su
           unsquashfs -q -n -d /tmp/su/root-x /tmp/su/sysupgrade-"$DEVICE"/root \
-            lib/firmware/ath11k lib/upgrade etc/init.d usr/sbin etc/modules.d etc/rd28-variant >/dev/null 2>&1 || true
+            lib/firmware lib/modules lib/nss lib/upgrade etc/init.d etc/uci-defaults usr/sbin etc/modules.d etc/rd28-variant >/dev/null 2>&1 || true
           RX=/tmp/su/root-x
           ls "$RX"/lib/firmware/ath11k/*/hw1.0/board-2.bin
+          [ -s "$RX/lib/firmware/qca-nss0-retail-12.2.bin" ] || { echo "::error::NSS 12.2 firmware missing"; exit 1; }
+          [ -x "$RX/usr/sbin/rd28-mode" ] || { echo "::error::rd28-mode missing"; exit 1; }
           grep -q "RD28: cannot verify target slot" "$RX/lib/upgrade/platform.sh" || { echo "::error::slot guard missing"; exit 1; }
           ! ls "$RX/etc/modules.d" | grep -qi ath11k || { echo "::error::ath11k auto-loads"; exit 1; }
+          grep -q "yt921x-8021q" "$RX/lib/nss/functions.sh" || { echo "::error::yt921x-8021q missing in functions.sh"; exit 1; }
+          grep -q "drivers/yt921x" "$RX/etc/uci-defaults/99-nss-topology" || { echo "::error::yt921x missing in 99-nss-topology"; exit 1; }
+          for ko in qca-dwmac-nss.ko qca-dsa-nss.ko qca-nss-drv.ko ecm.ko qca-nss-pppoe.ko qca-nss-vlan.ko qca-nss-qdisc.ko; do
+            find "$RX/lib/modules" -name "$ko" | grep -q . || { echo "::error::missing kernel module $ko"; exit 1; }
+          done
           KDIR=$(ls -d build_dir/target-*/linux-qualcommax_ipq50xx/linux-*/ | head -n1)
           [ -f "$KDIR/drivers/net/dsa/yt921x.o" ] || { echo "::error::YT92xx switch driver not built"; exit 1; }
-          ! find build_dir -name 'qca-nss-drv*.ko' | grep -q . || { echo "::error::nss0 built the NSS driver"; exit 1; }
+          [ -f "$KDIR/net/dsa/tag_yt921x_8021q.o" ] || { echo "::error::tag_yt921x_8021q not built"; exit 1; }
           ATHD=$(dirname "$(find build_dir -path '*backports-*/drivers/net/wireless/ath/ath11k/dp.c' | head -n1)")
           ! grep -q ath11k_dp_profile_low_mem "$ATHD/dp.c" || { echo "::error::LKML lowmem patch leaked into the NSS tree"; exit 1; }
           grep -rn "mem_profile" "$ATHD"/*.c | head -n 5 || true
@@ -286,7 +304,7 @@ jobs:
           {
             echo "Xiaomi RD28 - EXPERIMENTAL RD28-NSS branch (kuncy7/openwrt-nss-edma tree) - COMPILE-TESTED ONLY"
             echo
-            echo "Stage nss0: host parity, no NSS runtime. Read docs/RD28_NSS_PLAN.md on branch claude/rd28-nss."
+            echo "Stage r11-NSS (nss2 wired+PPPoE+SQM; nss3 + Wi-Fi offload). Read docs/RD28_NSS_PLAN.md on branch claude/rd28-nss."
             echo
             echo '```'; cat out/revisions.txt; echo; cat out/sha256sums-*.txt; echo '```'
           } > notes.md

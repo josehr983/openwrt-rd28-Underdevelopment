@@ -1,50 +1,29 @@
-# RD28-NSS — rama experimental independiente
+# RD28-NSS (`r11`) — rama experimental independiente
 
-Rama `claude/rd28-nss`. Se compila sobre **kuncy7/openwrt-nss-edma** (rama `c3po-tag-8021q`), no sobre OpenWrt main.
+Rama `claude/rd28-nss`. Compilada sobre **kuncy7/openwrt-nss-edma** (rama `c3po-tag-8021q`, commit `5b38de02a196ddc12170a6826cdc9997ce388f71`), kernel 6.18.66 y feeds `packages`, `luci` y `kuncy7/nss-packages` (`ipq50xx-rebase`) fijados a la fecha de ese árbol.
 
-- **Árbol fijado:** `5b38de02a196ddc12170a6826cdc9997ce388f71` (2026‑12‑11), kernel 6.18.66.
-- **Feeds:** packages, luci y `kuncy7/nss-packages` (`ipq50xx-rebase`), fijados por la fecha de ese commit.
-- **Separación:** workflow, etiquetas (`rd28nss-…`), cachés y artefactos propios. No toca la rama `claude/rd28-mainline` ni sus releases.
-- **Estado:** solo compilación. Nada de esta rama se ha probado en el router.
+- **Separación:** workflow (`build-rd28-nss.yml`), etiquetas (`rd28nss-…`), cachés y artefactos propios. Conserva intactos `claude/rd28-mainline`, el release estable `rd28-20261214-r10.1` y el router en producción (`192.168.1.254`).
 
-## Por qué un DTS distinto (`ipq5018-rd28-nss.dts`)
+## Integración YT9215S + C-3PO (`yt921x-8021q`)
 
-El hardware descrito es el mismo que en la rama principal (pines y switch tomados del DT de stock). Lo que cambia son las convenciones del árbol NSS-EDMA. Para adoptarlas se siguieron sus dos placas validadas más parecidas al RD28:
+A diferencia de los switches con drivers ya adaptados en `kuncy7` (`qca8k`, `rtl8365mb`, `an8855`), Motorcomm YT9215S utiliza una cabecera propietaria de 8 bytes (`0x9988`, `tag_yt921x`) que la firmware NSS del IPQ5018 no puede interpretar.
 
-- **Xiaomi CR880x:** IPQ5018 + QCN6122, 256 MB.
-- **Mi Router AX3000T v2:** 256 MB, switch DSA por `2500base-x` en gmac1.
+La serie `patches/nss/0959h` y `0959i` implementa la integración completa con el plano NSS en topología **C-3PO (`nss.general.topology='dsa'`)**:
 
-| Punto | Rama principal (r8) | RD28-NSS | Fuente |
+- **`0959h-net-dsa-add-tag-yt921x-8021q.patch`**: registra `DSA_TAG_PROTO_YT921X_8021Q` (`39`) y añade `net/dsa/tag_yt921x_8021q.c` sobre `tag_8021q`, con soporte para puertos aislados (`3072+port`), puentes VLAN-unaware (`3088+n`), subinterfaces 802.1Q (`lan1.200`), puentes VLAN-aware, descarte de `ETH_P_PAUSE` y corrección `READ_ONCE(dp->bridge)` al abandonar el puente.
+- **`0959i-net-dsa-yt921x-add-tag-8021q-support.patch`**: deshabilita la cabecera extendida al activar `yt921x-8021q`, abre `PORTn_ISOLATION` del puerto CPU hacia los puertos de usuario, activa filtrado VLAN de entrada/salida, programa `FID = VID` (IVL) para alinear aprendizaje hardware y tablas FDB/MDB, reemplaza entradas dinámicas obsoletas al mover clientes Wi-Fi↔Ethernet y reserva holgura de dos etiquetas 802.1Q en MTU.
+- **`scripts/apply-rd28.py`**: registra `yt921x` → `yt921x-8021q` en `/lib/nss/functions.sh` (`nss_dsa_tagger`) y en `/etc/uci-defaults/99-nss-topology` (`c3po_switch_bound`).
+
+## Variantes `r11` y optimizaciones de 256 MiB / estabilidad
+
+| Variante | Alcance | Wi-Fi por defecto | Perfil NSS / ath11k |
 |---|---|---|---|
-| Multi‑PD | `qcom,rproc = <&q6_wcss_pdN>`, `bdf-addr`, `m3-dump-addr` | `qcom,rproc = <&q6v5_wcss>`; QCN6122 con `memory-region` propias (0x4d200000, m3 0x4df00000) | CR880x |
-| Regiones Q6 | `q6_region` 48 MiB | IPQ5018 0x4c400000 (13 MiB), QCN6122 0x4d200000 (13 MiB); mismo bloque 0x4b000000–0x4e000000 | `ipq5018-qcn6122.dtsi` del árbol |
-| `nss_region` | (no existe) | 8 MiB en 0x40000000 (el árbol usa 16 MiB) | stock `nss@40000000` 8 MiB |
-| `tz_region` | 2 MiB (variante `tz4m` en r8) | 4 MiB | stock `tz@4ac00000` 4 MiB |
-| Modo de memoria del firmware | 1 (variante `fwmode2` en r8) | 2 | stock `qcom,tgt-mem-mode = <2>`, CR880x |
-| `coherent_pool` | 2M (512K con 0828 en r8) | 512K: este árbol ya no tiene el cargador MPD que usaba el pool atómico | CR880x, AX3000T v2 |
-| Perfil de memoria de ath11k | parche LKML lowmem | perfil 256M propio del árbol, elegido en tiempo de ejecución según la RAM | `nss-extra/ath11k/999-998` |
-| Propiedad de la variante BDF | `qcom,calibration-variant` | `qcom,ath11k-calibration-variant` | CR880x |
+| **nss2** | NSS cableado completo: Ethernet (`qca-dwmac-nss`), Motorcomm (`yt921x-8021q` + `qca-dsa-nss`), NAT (`ecm`), PPPoE (`qca-nss-pppoe`, con o sin VLAN 200), SQM (`qca-nss-qdisc` + `sqm-scripts-nss`), IPv6 | Host (`wifi_offload=0`, compilado con `ATH11K_NSS_SUPPORT`) | `NSS_MEM_PROFILE_LOW`, FW `12.2-156`, perfil runtime `256M` (`tx_comp_ring_size=8192`) |
+| **nss3** | Todo `nss2` + Wi-Fi offload en firmware (`wifili`, `ATH11K_NSS_SUPPORT`) | NSS (`wifi_offload=1`) | Igual + `CONFIG_ATH11K_NSS_MEM_PROFILE_256M=y` (omite arrays TX host sin usar y limita colas TX a `4096`) |
 
-Se conservan sin cambios:
-- los BDF 2.7 (`board-2.bin` con variante `Xiaomi-RD28`), su calibración (ART) y las MAC desde ART;
-- la protección de ranura de `platform.sh`, `rd28-bootcheck`, la carga tardía de Wi‑Fi con cerrojo, pstore/ramoops y `earlycon`;
-- la IP 192.168.50.1.
+Además se incluyen en `r11`:
 
-## Etapas (cada una solo avanza si la anterior pasó en el router)
-
-| Etapa | Contenido | Criterio para pasar |
-|---|---|---|
-| **nss0** (esta) | Árbol NSS-EDMA sin runtime NSS. Ethernet por `stmmac` (`DWMAC_IPQ5018`) y YT9215 con su etiqueta nativa `yt921x` | Arranca desde `rootfs_1`; LAN/WAN/SSH/LuCI; ambas radios con el perfil 256M y el modo 2; `MemAvailable` medido con `rd28-memsnap` como en r8 |
-| **nss1** | Núcleo NSS (`nss-tools-dwmac`: `qca-nss-drv` LOW, firmware 12.2‑156, perfil pbuf MP_256) y ECM solo para WAN (eth0, sin DSA) | `nssinfo` activo; enrutado LAN↔WAN acelerado sin pérdida de memoria; `drv_nss_skb_count` estable |
-| **nss2** | Etiquetador `tag_8021q` para el YT9215 (como `qca-8021q`, `rtl8365mb-8021q` y `an8855-8021q` de este árbol), seleccionable en tiempo de ejecución con la etiqueta nativa por defecto. Solo se prueba que compile hasta que nss1 pase | Tráfico de los puertos LAN por la ruta NSS; VLAN y aislamiento correctos |
-| **nss3** | Wi‑Fi offload (`ATH11K_NSS_SUPPORT`) | Throughput Wi‑Fi hacia el objetivo de 800 Mbps sin OOM |
-
-El etiquetador del YT9215 es trabajo de kernel nuevo (driver DSA y etiquetador). En este árbol no existe para ningún switch Motorcomm. Corrección (r9, diagnóstico en vivo): `eth0` **no** es una boca. El GE PHY va soldado al PHY4 del YT9215, como en el CR880x, así que no sirve de acceso de gestión independiente. Las cuatro bocas cuelgan de `eth1`.
-- Un fallo del plano conmutado deja sin Ethernet. La recuperación es por failsafe o por el fallback de U-Boot a stock.
-- Usar `eth0` como segundo conducto CPU (puerto 4 del switch como CPU, como `ethernet-port@5` del CR880x) es una etapa posterior: necesita soporte multi‑CPU en `yt921x`.
-
-## Riesgos conocidos de nss0
-
-- **Puerto CPU del switch:** el YT9215 con `stmmac` (y no `nss-dp`) en `2500base-x` usa la misma ruta que el AX3000T v2 con el AN8855. Con el YT9215 no se ha probado.
-- **Pausa en el enlace de 2,5G:** el AX55 y el AX3000T la activan en el `fixed-link`. Aquí no se activa hasta medir pérdidas.
-- **Huecos sin reservar:** el árbol no reserva 0x4e000000–0x4e100000 (`rsvd1`/`rsvd2` de stock), igual que la rama principal.
+- **Corrección `-ENOSPC` en 2.4 GHz:** el perfil `256M` en tiempo de ejecución (`999-998`) eleva `tx_comp_ring_size` de `2048` (mainline `lowmem`) a `8192`, `244-ath11k-dp-tx-perf` suprime avisos espurios `-ENOSPC`/`-ENOMEM` en ruta host y `nss3` descarga el tráfico Wi-Fi directamente en NSS.
+- **Corrección de `rd28-memlog slope`:** ignora muestras previas a la carga de Wi-Fi (`up < 120` s) para evitar pendientes falsas tras el arranque.
+- **Cierre de cerrojo Wi-Fi y compatibilidad NSS:** `/etc/init.d/rd28-wifi` cede el control a `/etc/init.d/nss` (`nss-dwmac-up`) cuando NSS está activo (reintentando `netifd` si una radio queda caída) y permite hasta 2 reintentos si `pstore` no muestra kernel panic ni OOM.
+- **Selector `rd28-mode` y diagnóstico `rd28-diag`:** permite alternar entre Dumb AP, doble NAT y PPPoE (con o sin VLAN 200) conservando siempre la IP de rescate `192.168.50.1/24` y `flow_offloading='0'` para ECM.

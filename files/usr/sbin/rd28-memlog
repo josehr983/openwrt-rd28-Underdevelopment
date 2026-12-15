@@ -27,8 +27,15 @@ show|"")
 	cat "$LOG" 2>/dev/null ;;
 slope)
 	awk '{ for (i=1;i<=NF;i++) { split($i,kv,"="); v[kv[1]]=kv[2] } }
-	     NR==1 { u0=v["up"]; a0=v["MemAvailable"] } { u1=v["up"]; a1=v["MemAvailable"] }
-	     END { if (u1>u0) printf "MemAvailable %+.0f kB/h over %.1f h (%d samples)\n", (a1-a0)*3600/(u1-u0), (u1-u0)/3600, NR; else print "not enough samples" }' "$LOG" ;;
+	     (v["up"]+0) < 120 { skipped++; next }
+	     { if (n==0) { u0=v["up"]; a0=v["MemAvailable"] } u1=v["up"]; a1=v["MemAvailable"]; n++ }
+	     END {
+	         if (n>=2 && u1>u0)
+	             printf "MemAvailable %+.0f kB/h over %.1f h (%d post-wifi samples, skipped %d boot)\n",
+	                 (a1-a0)*3600/(u1-u0), (u1-u0)/3600, n, skipped+0
+	         else
+	             printf "not enough post-wifi samples (need >=2 with up>=120s, have %d, skipped %d)\n", n+0, skipped+0
+	     }' "$LOG" ;;
 *)
 	echo "usage: $0 show|slope|run"; exit 1 ;;
 esac

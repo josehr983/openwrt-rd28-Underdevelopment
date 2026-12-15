@@ -1,0 +1,2 @@
+# Stage nss3: Wi-Fi NSS 256 MiB slim allocations (skips unused host TX arrays, 4096 desc pools)
+CONFIG_ATH11K_NSS_MEM_PROFILE_256M=y

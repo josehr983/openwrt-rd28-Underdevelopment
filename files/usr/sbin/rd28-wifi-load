@@ -10,7 +10,13 @@
 LOG=/tmp/rd28-wifi-load.log
 : > "$LOG"
 AUTO=0
-[ "$1" = "--auto" ] && AUTO=1
+NSS=0
+for arg in "$@"; do
+	case "$arg" in
+	--auto) AUTO=1 ;;
+	--nss) NSS=1 ;;
+	esac
+done
 LATCH=/etc/rd28-wifi-latch
 
 say() {
@@ -53,8 +59,11 @@ SAMPLER=$!
 if lsmod | grep -q '^ath11k_ahb'; then
 	say "ath11k_ahb already loaded"
 else
+	modprobe ath11k 2>/dev/null || true
+	[ -w /sys/module/ath11k/parameters/frame_mode ] && echo 2 > /sys/module/ath11k/parameters/frame_mode 2>/dev/null || true
+	[ -w /sys/module/ath11k/parameters/nss_offload ] && echo "$NSS" > /sys/module/ath11k/parameters/nss_offload 2>/dev/null || true
 	sync
-	say "modprobe ath11k_ahb ..."
+	say "modprobe ath11k_ahb (nss_offload=$NSS) ..."
 	modprobe ath11k_ahb 2>&1 | tee -a "$LOG"
 fi
 
@@ -78,7 +87,7 @@ if [ "$NPHY" -ge 2 ]; then
 	sleep 20
 	echo 0 > /proc/sys/vm/panic_on_oom
 	say "radios up ($NPHY phys); vm.panic_on_oom=0"
-	[ $AUTO = 1 ] && rm -f "$LATCH" && sync && say "latch removed"
+	[ $AUTO = 1 ] && rm -f "$LATCH" /etc/rd28-wifi-latch.retries && sync && say "latch removed"
 	if [ "$(uci -q get rd28.perf.irq_split)" = 1 ]; then
 		rd28-irqaffinity split | while read -r l; do say "  $l"; done
 	fi

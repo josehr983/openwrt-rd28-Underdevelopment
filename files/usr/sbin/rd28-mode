@@ -1,0 +1,220 @@
+#!/bin/sh
+# Xiaomi RD28: safe operating-mode switcher for Dumb AP, Double NAT, and PPPoE.
+# Always keeps 192.168.50.1/24 reachable (lan_rescue in dumbap, lan in router modes)
+# and keeps software flow_offloading=0 when NSS is installed so ECM accelerates flows.
+#
+# Usage:
+#   rd28-mode show
+#   rd28-mode dumbap <ip> <gw>            (e.g. rd28-mode dumbap 192.168.1.254 192.168.1.1)
+#   rd28-mode doublenat [lanN]            (default: lan1, DHCP WAN)
+#   rd28-mode pppoe [lanN] [vlan_id]      (default: lan1, e.g. rd28-mode pppoe lan1 200)
+
+RESCUE_IP="192.168.50.1"
+
+brdev() {
+	uci show network | sed -n "s/^network\.\([^.]*\)\.name='br-lan'$/\1/p" | head -n1
+}
+
+wanzone() {
+	uci show firewall | sed -n "s/^firewall\.\([^.]*\)\.name='wan'$/\1/p" | head -n1
+}
+
+restore_all_lan_ports() {
+	local dev="$1" p
+	uci -q delete network."$dev".ports
+	for p in lan1 lan2 lan3 lan4; do
+		uci add_list network."$dev".ports="$p"
+	done
+}
+
+disable_flowtable_if_nss() {
+	if [ -x /etc/init.d/nss ]; then
+		uci set firewall.@defaults[0].flow_offloading='0'
+		uci set firewall.@defaults[0].flow_offloading_hw='0'
+		uci -q set network.globals.packet_steering='0'
+	fi
+}
+
+ensure_wan_zone() {
+	local z
+	z="$(wanzone)"
+	if [ -n "$z" ]; then
+		uci -q del_list firewall."$z".network='wan'
+		uci add_list firewall."$z".network='wan'
+		uci -q del_list firewall."$z".network='wan6'
+		uci add_list firewall."$z".network='wan6'
+	fi
+}
+
+case "$1" in
+show|"")
+	dev="$(brdev)"
+	wan_proto="$(uci -q get network.wan.proto)"
+	if [ -z "$wan_proto" ] && [ "$(uci -q get dhcp.lan.ignore)" = "1" ]; then
+		mode="dumbap"
+	elif [ "$wan_proto" = "pppoe" ]; then
+		mode="pppoe"
+	else
+		mode="doublenat/${wan_proto:-none}"
+	fi
+	echo "mode:         $mode"
+	echo "br-lan ports: $(uci -q get "network.$dev.ports")"
+	echo "lan:          proto=$(uci -q get network.lan.proto) ip=$(uci -q get network.lan.ipaddr) gw=$(uci -q get network.lan.gateway)"
+	echo "lan_rescue:   ip=$(uci -q get network.lan_rescue.ipaddr || echo -)"
+	echo "wan:          dev=$(uci -q get network.wan.device || echo -) proto=${wan_proto:-none} user=$(uci -q get network.wan.username || echo -)"
+	echo "dhcp.lan:     ignore=$(uci -q get dhcp.lan.ignore || echo 0) ra=$(uci -q get dhcp.lan.ra || echo -) dhcpv6=$(uci -q get dhcp.lan.dhcpv6 || echo -)"
+	echo "flow_offload: $(uci -q get firewall.@defaults[0].flow_offloading || echo 0)  nss.enabled=$(uci -q get nss.general.enabled || echo -)"
+	;;
+
+dumbap)
+	ip="$2"
+	gw="$3"
+	[ -n "$ip" ] && [ -n "$gw" ] || { echo "usage: $0 dumbap <ip> <gw>"; exit 1; }
+	dev="$(brdev)"
+	[ -n "$dev" ] || { echo "no br-lan device found"; exit 1; }
+
+	restore_all_lan_ports "$dev"
+	uci -q delete network.wan
+	uci -q delete network.wan6
+	uci -q delete network.wan_dev
+
+	uci set network.lan.proto='static'
+	uci set network.lan.ipaddr="$ip"
+	uci set network.lan.netmask='255.255.255.0'
+	uci set network.lan.gateway="$gw"
+	uci -q delete network.lan.dns
+	uci add_list network.lan.dns="$gw"
+
+	uci -q delete network.lan_rescue
+	uci set network.lan_rescue=interface
+	uci set network.lan_rescue.device='br-lan'
+	uci set network.lan_rescue.proto='static'
+	uci set network.lan_rescue.ipaddr="$RESCUE_IP"
+	uci set network.lan_rescue.netmask='255.255.255.0'
+
+	uci set dhcp.lan.ignore='1'
+	uci -q delete dhcp.lan.ra
+	uci -q delete dhcp.lan.dhcpv6
+	uci -q delete dhcp.lan.ndp
+
+	disable_flowtable_if_nss
+	uci commit network
+	uci commit dhcp
+	uci commit firewall
+	/etc/init.d/odhcpd stop 2>/dev/null || true
+	/etc/init.d/odhcpd disable 2>/dev/null || true
+	/etc/init.d/dnsmasq reload 2>/dev/null || /etc/init.d/dnsmasq restart 2>/dev/null || true
+	/etc/init.d/firewall reload 2>/dev/null || true
+	/etc/init.d/network reload
+	echo "Dumb AP active: LAN=$ip GW=$gw rescue=$RESCUE_IP"
+	;;
+
+doublenat)
+	port="${2:-lan1}"
+	case "$port" in lan1|lan2|lan3|lan4) ;; *) echo "port must be lan1..lan4"; exit 1 ;; esac
+	dev="$(brdev)"
+	[ -n "$dev" ] || { echo "no br-lan device found"; exit 1; }
+
+	restore_all_lan_ports "$dev"
+	uci -q del_list network."$dev".ports="$port"
+	uci -q delete network.lan_rescue
+	uci -q delete network.wan_dev
+
+	uci set network.lan.proto='static'
+	uci set network.lan.ipaddr="$RESCUE_IP"
+	uci set network.lan.netmask='255.255.255.0'
+	uci -q delete network.lan.gateway
+	uci -q delete network.lan.dns
+
+	uci -q delete network.wan
+	uci set network.wan=interface
+	uci set network.wan.device="$port"
+	uci set network.wan.proto='dhcp'
+
+	uci -q delete network.wan6
+	uci set network.wan6=interface
+	uci set network.wan6.device="$port"
+	uci set network.wan6.proto='dhcpv6'
+
+	uci -q delete dhcp.lan.ignore
+	uci set dhcp.lan.ra='server'
+	uci set dhcp.lan.dhcpv6='server'
+
+	ensure_wan_zone
+	disable_flowtable_if_nss
+	uci commit network
+	uci commit dhcp
+	uci commit firewall
+	/etc/init.d/odhcpd enable 2>/dev/null || true
+	/etc/init.d/odhcpd start 2>/dev/null || true
+	/etc/init.d/dnsmasq restart 2>/dev/null || true
+	/etc/init.d/firewall reload 2>/dev/null || true
+	/etc/init.d/network reload
+	echo "Double NAT active: WAN=$port (DHCP) LAN=$RESCUE_IP"
+	;;
+
+pppoe)
+	port="${2:-lan1}"
+	vlan="$3"
+	case "$port" in lan1|lan2|lan3|lan4) ;; *) echo "port must be lan1..lan4"; exit 1 ;; esac
+	if [ -n "$vlan" ]; then
+		case "$vlan" in ''|*[!0-9]*) echo "invalid vlan id: $vlan"; exit 1 ;; esac
+		[ "$vlan" -ge 1 ] && [ "$vlan" -le 4094 ] || { echo "vlan id must be 1..4094"; exit 1; }
+		wan_if="${port}.${vlan}"
+	else
+		wan_if="$port"
+	fi
+	dev="$(brdev)"
+	[ -n "$dev" ] || { echo "no br-lan device found"; exit 1; }
+
+	prev_user="$(uci -q get network.wan.username)"
+	prev_pass="$(uci -q get network.wan.password)"
+
+	restore_all_lan_ports "$dev"
+	uci -q del_list network."$dev".ports="$port"
+	uci -q delete network.lan_rescue
+	uci -q delete network.wan_dev
+
+	uci set network.lan.proto='static'
+	uci set network.lan.ipaddr="$RESCUE_IP"
+	uci set network.lan.netmask='255.255.255.0'
+	uci -q delete network.lan.gateway
+	uci -q delete network.lan.dns
+
+	uci -q delete network.wan
+	uci set network.wan=interface
+	uci set network.wan.device="$wan_if"
+	uci set network.wan.proto='pppoe'
+	uci set network.wan.mtu='1492'
+	uci set network.wan.ipv6='auto'
+	[ -n "$prev_user" ] && uci set network.wan.username="$prev_user"
+	[ -n "$prev_pass" ] && uci set network.wan.password="$prev_pass"
+
+	uci -q delete network.wan6
+	uci set network.wan6=interface
+	uci set network.wan6.device='@wan'
+	uci set network.wan6.proto='dhcpv6'
+
+	uci -q delete dhcp.lan.ignore
+	uci set dhcp.lan.ra='server'
+	uci set dhcp.lan.dhcpv6='server'
+
+	ensure_wan_zone
+	disable_flowtable_if_nss
+	uci commit network
+	uci commit dhcp
+	uci commit firewall
+	/etc/init.d/odhcpd enable 2>/dev/null || true
+	/etc/init.d/odhcpd start 2>/dev/null || true
+	/etc/init.d/dnsmasq restart 2>/dev/null || true
+	/etc/init.d/firewall reload 2>/dev/null || true
+	/etc/init.d/network reload
+	echo "PPPoE configured: WAN=$wan_if LAN=$RESCUE_IP"
+	[ -n "$prev_user" ] || echo "Note: set credentials with: uci set network.wan.username='...'; uci set network.wan.password='...'; uci commit network; ifup wan"
+	;;
+
+*)
+	echo "usage: $0 show | dumbap <ip> <gw> | doublenat [lanN] | pppoe [lanN] [vlan_id]"
+	exit 1
+	;;
+esac

@@ -355,6 +355,23 @@ if "fwmode2" in FEAT:
     print(f"~ {dts.relative_to(ow)}: ath11k fw memory mode 1 -> 2 (both radios)")
 if "nozstd" in FEAT:
     kconfig_add(["# CONFIG_UBIFS_FS_ZSTD is not set"], "UBIFS without zstd")
+if "nss_wired" in FEAT:
+    copy_patches("nss", QCAX / "patches-6.18")
+    kconfig_add(["CONFIG_NET_DSA_TAG_YT921X_8021Q=y"], "yt921x-8021q tagger")
+    fn_sh = ow / "package/nss/nss-tools/files/functions.sh"
+    insert_after(
+        fn_sh,
+        "\t\tan8855-switch) echo an8855-8021q; return 0 ;;\n",
+        "\t\tyt921x) echo yt921x-8021q; return 0 ;;\n",
+        "yt921x-8021q",
+    )
+    dwmac_def = ow / "package/nss/nss-tools/files/nss-dwmac.defaults"
+    insert_after(
+        dwmac_def,
+        "\t\t /sys/bus/mdio_bus/drivers/rtl8365mb-mdio/*mdio* \\\n",
+        "\t\t /sys/bus/mdio_bus/drivers/yt921x/*mdio* \\\n",
+        "drivers/yt921x",
+    )
 if "pageowner" in FEAT:
     kconfig_add(["CONFIG_PAGE_OWNER=y", "CONFIG_PAGE_EXTENSION=y", "CONFIG_STACKTRACE=y",
                  "CONFIG_STACKDEPOT=y", "# CONFIG_PAGE_TABLE_CHECK is not set",
