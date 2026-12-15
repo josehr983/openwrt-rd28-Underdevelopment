@@ -1,14 +1,6 @@
 --- a/drivers/net/dsa/yt921x.c
 +++ b/drivers/net/dsa/yt921x.c
-@@ -19,6 +19,7 @@
- #include <linux/mdio.h>
- #include <linux/mii.h>
- #include <linux/module.h>
-+#include <linux/of.h>
- #include <linux/of.h>
- #include <linux/of_mdio.h>
- #include <linux/of_net.h>
-@@ -4333,6 +4334,20 @@
+@@ -4333,6 +4333,20 @@
  	if (!res) {
  		mutex_lock(&priv->reg_lock);
  		res = yt921x_8021q_port_tx_vlan(priv, port);
@@ -29,7 +21,7 @@
  		mutex_unlock(&priv->reg_lock);
  		if (res)
  			dsa_tag_8021q_bridge_leave(ds, port, bridge);
-@@ -5000,11 +5015,19 @@
+@@ -5000,11 +5014,19 @@
  			return res;
  	}
  
@@ -52,7 +44,7 @@
  	if (res)
  		return res;
  
-@@ -5022,6 +5045,15 @@
+@@ -5022,6 +5044,15 @@
  		res = yt921x_8021q_port_egr_mode(priv, port, on);
  		if (res)
  			return res;

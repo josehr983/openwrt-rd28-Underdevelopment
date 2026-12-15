@@ -53,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [nss2]
+        variant: [nss3]
     env:
       RD28_VARIANT: ${{ matrix.variant }}
     steps:
@@ -247,6 +247,14 @@ jobs:
           [ -f "$KDIR/net/dsa/tag_yt921x_8021q.o" ] || { echo "::error::tag_yt921x_8021q not built"; exit 1; }
           ATHD=$(dirname "$(find build_dir -path '*backports-*/drivers/net/wireless/ath/ath11k/dp.c' | head -n1)")
           ! grep -q ath11k_dp_profile_low_mem "$ATHD/dp.c" || { echo "::error::LKML lowmem patch leaked into the NSS tree"; exit 1; }
+          grep -qx "$(tr -d '[:space:]' < "$GITHUB_WORKSPACE/RELEASE-NSS")-$RD28_VARIANT" "$RX/etc/rd28-variant"
+          grep -q '^CONFIG_PACKAGE_etherwake=y$' .config
+          test -x "$RX/etc/init.d/rd28-wifi"
+          test -x "$RX/usr/sbin/nss-dwmac-up"
+          if [ "$RD28_VARIANT" = "nss3" ]; then
+            grep -qx 'CONFIG_ATH11K_NSS_SUPPORT=y' .config
+            grep -qx 'CONFIG_ATH11K_NSS_MEM_PROFILE_256M=y' .config
+          fi
           grep -rn "mem_profile" "$ATHD"/*.c | head -n 5 || true
           echo "checks OK"
 
