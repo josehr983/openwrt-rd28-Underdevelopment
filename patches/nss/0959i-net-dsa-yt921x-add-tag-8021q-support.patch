@@ -5,8 +5,12 @@ Add switch-side support for the yt921x-8021q tag protocol so Motorcomm
 YT921x switches (such as the YT9215S on Xiaomi RD28) can switch at
 runtime from the 8-byte extended CPU tag (0x9988) to plain 802.1Q tags:
 
-- Disable YT921X_EXT_CPU_PORT_TAG_EN and program CPU port isolation to allow
-  egress to user ports while enabling per-port ingress and egress VLAN
+- Disable YT921X_EXT_CPU_PORT_TAG_EN, configure egress/ingress 0x8100
+  TPID profile 0, set EGR_PORT_VLAN_CTRLn CTAG_MODE=ENTRY_BASED (5) on
+  CPU and user ports so frames follow VLANn_CTRL.UNTAG_PORTS instead of
+  hardware-reset untagged egress, and restore CTAG_MODE=KEEP (4) when
+  reverting to native yt921x.
+- Program CPU port isolation and enable per-port ingress and egress VLAN
   filtering across CPU and user ports.
 - Set hardware VLAN FID = VID so IVL learning and host FDB/MDB lookups match
   tag_8021q standalone (3072+port), bridge (3088+n), 802.1Q upper, and
@@ -20,7 +24,7 @@ runtime from the 8-byte extended CPU tag (0x9988) to plain 802.1Q tags:
 Signed-off-by: RD28-NSS Development <rd28@openwrt.local>
 ---
 diff --git a/drivers/net/dsa/yt921x.c b/drivers/net/dsa/yt921x.c
-index 1a2062c..f37e704 100644
+index 1a2062c..e701219 100644
 --- a/drivers/net/dsa/yt921x.c
 +++ b/drivers/net/dsa/yt921x.c
 @@ -9,6 +9,7 @@
@@ -610,7 +614,7 @@ index 1a2062c..f37e704 100644
  	return res;
  }
  
-@@ -4498,7 +4940,291 @@ static enum dsa_tag_protocol
+@@ -4498,7 +4940,329 @@ static enum dsa_tag_protocol
  yt921x_dsa_get_tag_protocol(struct dsa_switch *ds, int port,
  			    enum dsa_tag_protocol m)
  {
@@ -636,6 +640,26 @@ index 1a2062c..f37e704 100644
 +	return yt921x_fdb_wait(priv, &val);
 +}
 +
++static int yt921x_8021q_port_egr_mode(struct yt921x_priv *priv, int port,
++				      bool on)
++{
++	u32 mask, ctrl;
++	int res;
++
++	res = yt921x_reg_update_bits(priv, YT921X_PORTn_EGR(port),
++				     YT921X_PORT_EGR_TPID_CTAG_M,
++				     YT921X_PORT_EGR_TPID_CTAG(0));
++	if (res)
++		return res;
++
++	mask = YT921X_PORT_EGR_VLAN_CTAG_KEEP_MODE |
++	       YT921X_PORT_EGR_VLAN_CTAG_MODE_M;
++	ctrl = on ? YT921X_PORT_EGR_VLAN_CTAG_MODE_ENTRY_BASED :
++		    YT921X_PORT_EGR_VLAN_CTAG_MODE_KEEP;
++	return yt921x_reg_update_bits(priv, YT921X_PORTn_EGR_VLAN(port),
++				     mask, ctrl);
++}
++
 +static int yt921x_8021q_cpu_port_mode(struct yt921x_priv *priv, bool on)
 +{
 +	struct dsa_switch *ds = &priv->ds;
@@ -644,6 +668,16 @@ index 1a2062c..f37e704 100644
 +	u32 ctrl;
 +	int port;
 +	int res;
++
++	if (on) {
++		res = yt921x_reg_write(priv, YT921X_TPID_EGRn(0), ETH_P_8021Q);
++		if (res)
++			return res;
++
++		res = yt921x_reg_write(priv, YT921X_TPID_IGRn(0), ETH_P_8021Q);
++		if (res)
++			return res;
++	}
 +
 +	ctrl = YT921X_EXT_CPU_PORT_PORT_EN |
 +	       YT921X_EXT_CPU_PORT_PORT(__ffs(cpu_ports_mask));
@@ -661,6 +695,10 @@ index 1a2062c..f37e704 100644
 +			return res;
 +
 +		res = yt921x_vlan_aware_set(priv, port, on);
++		if (res)
++			return res;
++
++		res = yt921x_8021q_port_egr_mode(priv, port, on);
 +		if (res)
 +			return res;
 +
@@ -747,6 +785,10 @@ index 1a2062c..f37e704 100644
 +			bitmap_zero(priv->upper_vlans[port], VLAN_N_VID);
 +			res = yt921x_userport_standalone(priv, port);
 +		}
++		if (res)
++			return res;
++
++		res = yt921x_8021q_port_egr_mode(priv, port, on);
 +		if (res)
 +			return res;
 +	}
@@ -903,7 +945,7 @@ index 1a2062c..f37e704 100644
  }
  
  static int yt921x_dsa_port_setup(struct dsa_switch *ds, int port)
-@@ -5052,6 +5778,10 @@ static const struct dsa_switch_ops yt921x_dsa_switch_ops = {
+@@ -5052,6 +5816,10 @@ static const struct dsa_switch_ops yt921x_dsa_switch_ops = {
  #endif
  	/* port */
  	.get_tag_protocol	= yt921x_dsa_get_tag_protocol,
@@ -914,7 +956,7 @@ index 1a2062c..f37e704 100644
  	.phylink_get_caps	= yt921x_dsa_phylink_get_caps,
  	.port_setup		= yt921x_dsa_port_setup,
  #if IS_ENABLED(CONFIG_DCB)
-@@ -5062,6 +5792,7 @@ static const struct dsa_switch_ops yt921x_dsa_switch_ops = {
+@@ -5062,6 +5830,7 @@ static const struct dsa_switch_ops yt921x_dsa_switch_ops = {
  #endif
  	/* chip */
  	.setup			= yt921x_dsa_setup,
@@ -922,7 +964,7 @@ index 1a2062c..f37e704 100644
  };
  
  #define YT922X_SDS_LINK_STATUS		0x11
-@@ -7736,7 +8467,9 @@ static int yt921x_mdio_probe(struct mdio_device *mdiodev)
+@@ -7736,7 +8505,9 @@ static int yt921x_mdio_probe(struct mdio_device *mdiodev)
  	ds = &priv->ds;
  	ds->dev = dev;
  	ds->assisted_learning_on_cpu_port = true;
@@ -933,7 +975,7 @@ index 1a2062c..f37e704 100644
  	ds->ops = compat_info->switch_ops;
  	ds->ageing_time_min = compat_info->ageing_time_min;
 diff --git a/drivers/net/dsa/yt921x.h b/drivers/net/dsa/yt921x.h
-index 021e107..2375c8b 100644
+index 021e107..732e8ba 100644
 --- a/drivers/net/dsa/yt921x.h
 +++ b/drivers/net/dsa/yt921x.h
 @@ -6,6 +6,8 @@
@@ -945,7 +987,24 @@ index 021e107..2375c8b 100644
  #include <net/dsa.h>
  
  #define YT921X_SMI_SWITCHID_M		GENMASK(3, 2)
-@@ -1107,6 +1109,16 @@ struct yt921x_priv {
+@@ -276,6 +278,16 @@
+ #define   YT921X_PORT_EGR_TPID_STAG(x)			FIELD_PREP(YT921X_PORT_EGR_TPID_STAG_M, (x))
+ #define YT921X_TPID_EGRn(x)		(0x100300 + 4 * (x))	/* [0, 3] */
+ #define  YT921X_TPID_EGR_TPID_M			GENMASK(15, 0)
++#define YT921X_PORTn_EGR_VLAN(port)	(0x100080 + 4 * (port))
++#define  YT921X_PORT_EGR_VLAN_STAG_KEEP_MODE	BIT(31)
++#define  YT921X_PORT_EGR_VLAN_CTAG_KEEP_MODE	BIT(30)
++#define  YT921X_PORT_EGR_VLAN_STAG_MODE_M	GENMASK(29, 27)
++#define  YT921X_PORT_EGR_VLAN_CTAG_MODE_M	GENMASK(14, 12)
++#define   YT921X_PORT_EGR_VLAN_CTAG_MODE(x)		FIELD_PREP(YT921X_PORT_EGR_VLAN_CTAG_MODE_M, (x))
++#define   YT921X_PORT_EGR_VLAN_CTAG_MODE_UNTAG		YT921X_PORT_EGR_VLAN_CTAG_MODE(0)
++#define   YT921X_PORT_EGR_VLAN_CTAG_MODE_TAG		YT921X_PORT_EGR_VLAN_CTAG_MODE(1)
++#define   YT921X_PORT_EGR_VLAN_CTAG_MODE_KEEP		YT921X_PORT_EGR_VLAN_CTAG_MODE(4)
++#define   YT921X_PORT_EGR_VLAN_CTAG_MODE_ENTRY_BASED	YT921X_PORT_EGR_VLAN_CTAG_MODE(5)
+ 
+ #define YT921X_IPM_DSCPn(n)		(0x180000 + 4 * (n))	/* Internal Priority Map */
+ #define YT921X_IPM_PCPn(map, dei, pcp)	(0x180100 + 4 * (16 * (map) + 8 * (dei) + (pcp)))
+@@ -1107,6 +1119,16 @@ struct yt921x_priv {
  	struct yt922x_vlan *yt922x_vlans;
  	u16 yt922x_pvid[YT921X_PORT_NUM];
  	bool yt922x_vlan_filtering[YT921X_PORT_NUM];

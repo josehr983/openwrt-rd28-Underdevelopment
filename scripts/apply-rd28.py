@@ -357,6 +357,7 @@ if "nozstd" in FEAT:
     kconfig_add(["# CONFIG_UBIFS_FS_ZSTD is not set"], "UBIFS without zstd")
 if "nss_wired" in FEAT:
     copy_patches("nss", QCAX / "patches-6.18")
+    copy_patches("nss-ath11k", athp)
     kconfig_add(["CONFIG_NET_DSA_TAG_YT921X_8021Q=y"], "yt921x-8021q tagger")
     fn_sh = ow / "package/nss/nss-tools/files/functions.sh"
     insert_after(

@@ -1,0 +1,58 @@
+From: RD28-NSS Development <rd28@openwrt.local>
+Subject: [PATCH] wifi: ath11k: map BO regdomain hint to US so UNII-3 ch 149-165 stay allowed
+
+Qualcomm 2.7.0.1 firmware for IPQ5018/QCN6122 ships an outdated BO table
+(DFS-ETSI 5250-5330 MHz only), blocking Bolivia's legal UNII-3 channels
+149-165 (such as ch 157 HE80) and capping 2.4 GHz TX power. Map user BO
+hints to US when programming firmware regdomain so global/UCI stay BO
+while both radios keep UNII-3 channels and full power.
+
+Signed-off-by: RD28-NSS Development <rd28@openwrt.local>
+---
+diff --git a/drivers/net/wireless/ath/ath11k/reg.c b/drivers/net/wireless/ath/ath11k/reg.c
+index 612865f..1c23735 100644
+--- a/drivers/net/wireless/ath/ath11k/reg.c
++++ b/drivers/net/wireless/ath/ath11k/reg.c
+@@ -52,6 +52,7 @@ ath11k_reg_notifier(struct wiphy *wiphy, struct regulatory_request *request)
+ 	struct ieee80211_hw *hw = wiphy_to_ieee80211_hw(wiphy);
+ 	struct wmi_init_country_params init_country_param;
+ 	struct ath11k *ar = hw->priv;
++	char alpha2[2];
+ 	int ret;
+ 
+ 	ath11k_dbg(ar->ab, ATH11K_DBG_REG,
+@@ -87,7 +88,16 @@ ath11k_reg_notifier(struct wiphy *wiphy, struct regulatory_request *request)
+ 		return;
+ 	}
+ 
+-	if (!ath11k_regdom_changes(ar, request->alpha2)) {
++	memcpy(alpha2, request->alpha2, sizeof(alpha2));
++	/* Work around outdated BO ETSI-only table in QCN6122/IPQ5018 2.7.0.1
++	 * firmware so Bolivia retains legal UNII-3 channels 149-165 (e.g. ch 157).
++	 */
++	if (alpha2[0] == 'B' && alpha2[1] == 'O') {
++		alpha2[0] = 'U';
++		alpha2[1] = 'S';
++	}
++
++	if (!ath11k_regdom_changes(ar, alpha2)) {
+ 		ath11k_dbg(ar->ab, ATH11K_DBG_REG, "Country is already set\n");
+ 		return;
+ 	}
+@@ -97,14 +107,14 @@ ath11k_reg_notifier(struct wiphy *wiphy, struct regulatory_request *request)
+ 	 * reg info
+ 	 */
+ 	if (ar->ab->hw_params.current_cc_support) {
+-		memcpy(&ar->alpha2, request->alpha2, 2);
++		memcpy(&ar->alpha2, alpha2, 2);
+ 		ret = ath11k_reg_set_cc(ar);
+ 		if (ret)
+ 			ath11k_warn(ar->ab,
+ 				    "failed set current country code: %d\n", ret);
+ 	} else {
+ 		init_country_param.flags = ALPHA_IS_SET;
+-		memcpy(&init_country_param.cc_info.alpha2, request->alpha2, 2);
++		memcpy(&init_country_param.cc_info.alpha2, alpha2, 2);
+ 		init_country_param.cc_info.alpha2[2] = 0;
+ 
+ 		ret = ath11k_wmi_send_init_country_cmd(ar, init_country_param);
