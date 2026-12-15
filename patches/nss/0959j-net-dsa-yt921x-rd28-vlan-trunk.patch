@@ -1,0 +1,92 @@
+--- a/drivers/net/dsa/yt921x.c
++++ b/drivers/net/dsa/yt921x.c
+@@ -19,6 +19,7 @@
+ #include <linux/mdio.h>
+ #include <linux/mii.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/of.h>
+ #include <linux/of_mdio.h>
+ #include <linux/of_net.h>
+@@ -4333,6 +4334,20 @@
+ 	if (!res) {
+ 		mutex_lock(&priv->reg_lock);
+ 		res = yt921x_8021q_port_tx_vlan(priv, port);
++		if (!res && of_machine_is_compatible("xiaomi,rd28")) {
++			u16 vid = priv->tag_8021q_pvid[port];
++			int cpu = __ffs(priv->cpu_ports_mask);
++			u32 vlan[2], ext, egr, pvid;
++
++			if (vid && !yt921x_regs_read(priv, YT921X_VLANn_CTRL(vid), vlan, 2) &&
++			    !yt921x_reg_read(priv, YT921X_PORTn_VLAN_CTRL(port), &pvid) &&
++			    !yt921x_reg_read(priv, YT921X_EXT_CPU_PORT, &ext) &&
++			    !yt921x_reg_read(priv, YT921X_PORTn_EGR_VLAN(cpu), &egr))
++				dev_info_ratelimited(to_device(priv),
++					"trunk p%d vid=%u pvid=%u vlan=%08x:%08x ext=%08x egr=%08x\n",
++					port, vid, (unsigned int)FIELD_GET(YT921X_PORT_VLAN_CTRL_CVID_M, pvid),
++					vlan[1], vlan[0], ext, egr);
++		}
+ 		mutex_unlock(&priv->reg_lock);
+ 		if (res)
+ 			dsa_tag_8021q_bridge_leave(ds, port, bridge);
+@@ -5000,11 +5015,19 @@
+ 			return res;
+ 	}
+ 
+-	ctrl = YT921X_EXT_CPU_PORT_PORT_EN |
+-	       YT921X_EXT_CPU_PORT_PORT(__ffs(cpu_ports_mask));
++	/* The RD28 CPU link carries ordinary tagged Ethernet in C-3PO.
++	 * Leave external CPU handling to the native tagger. Preserve the
++	 * selected port and unrelated bits during the transition.
++	 */
++	ctrl = YT921X_EXT_CPU_PORT_PORT(__ffs(cpu_ports_mask));
++	if (!on || !of_machine_is_compatible("xiaomi,rd28"))
++		ctrl |= YT921X_EXT_CPU_PORT_PORT_EN;
+ 	if (!on)
+ 		ctrl |= YT921X_EXT_CPU_PORT_TAG_EN;
+-	res = yt921x_reg_write(priv, YT921X_EXT_CPU_PORT, ctrl);
++	res = yt921x_reg_update_bits(priv, YT921X_EXT_CPU_PORT,
++				     YT921X_EXT_CPU_PORT_PORT_M |
++				     YT921X_EXT_CPU_PORT_PORT_EN |
++				     YT921X_EXT_CPU_PORT_TAG_EN, ctrl);
+ 	if (res)
+ 		return res;
+ 
+@@ -5022,6 +5045,15 @@
+ 		res = yt921x_8021q_port_egr_mode(priv, port, on);
+ 		if (res)
+ 			return res;
++
++		if (on && of_machine_is_compatible("xiaomi,rd28")) {
++			/* Every CPU-bound VLAN is tagged, including the PVID. */
++			res = yt921x_reg_update_bits(priv, YT921X_PORTn_EGR_VLAN(port),
++						     YT921X_PORT_EGR_VLAN_CTAG_MODE_M,
++						     YT921X_PORT_EGR_VLAN_CTAG_MODE_TAG);
++			if (res)
++				return res;
++		}
+ 
+ 		res = yt921x_reg_update_bits(priv, YT921X_PORTn_VLAN_CTRL1(port),
+ 					     YT921X_PORT_VLAN_CTRL1_CVLAN_DROP_TAGGED |
+--- a/net/dsa/tag_yt921x_8021q.c
++++ b/net/dsa/tag_yt921x_8021q.c
+@@ -122,6 +122,19 @@
+ 	if (unlikely(eth_hdr(skb)->h_proto == htons(ETH_P_PAUSE)))
+ 		return NULL;
+ 
++	/* Never interpret an untagged payload as a DSA VLAN header.
++	 * Hardware-stripped tags are valid and stay in skb metadata.
++	 */
++	if (!skb_vlan_tag_present(skb)) {
++		if (eth_hdr(skb)->h_proto != htons(ETH_P_8021Q)) {
++			net_warn_ratelimited("%s: yt-vlan: missing C-tag, proto=%#06x\n",
++					     netdev->name, ntohs(eth_hdr(skb)->h_proto));
++			return NULL;
++		}
++		if (!pskb_may_pull(skb, VLAN_HLEN))
++			return NULL;
++	}
++
+ 	dsa_8021q_rcv(skb, &src_port, &switch_id, &vbid, &vid);
+ 
+ 	if (vid >= 0 && !vid_is_dsa_8021q(vid) && skb_vlan_tag_present(skb)) {

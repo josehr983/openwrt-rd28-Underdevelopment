@@ -16,7 +16,7 @@ on:
       publish_release:
         description: "Publish a pre-release when the build succeeds"
         type: boolean
-        default: true
+        default: false
   push:
     branches: [ "claude/rd28-nss" ]
     paths:
@@ -53,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [nss2, nss3]
+        variant: [nss2]
     env:
       RD28_VARIANT: ${{ matrix.variant }}
     steps:
@@ -285,7 +285,7 @@ jobs:
 
   release:
     needs: build
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.inputs.publish_release == 'true') }}
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
