@@ -24,7 +24,6 @@ Signed-off-by: RD28-NSS Development <rd28@openwrt.local>
 +#define DSA_TAG_PROTO_YT921X_8021Q_VALUE	39
  
  enum dsa_tag_protocol {
- 	DSA_TAG_PROTO_NONE		= DSA_TAG_PROTO_NONE_VALUE,
 @@ -101,7 +102,8 @@ enum dsa_tag_protocol {
  	DSA_TAG_PROTO_YT921X		= DSA_TAG_PROTO_YT921X_VALUE,
  	DSA_TAG_PROTO_YT922X		= DSA_TAG_PROTO_YT922X_VALUE,
@@ -52,7 +51,8 @@ Signed-off-by: RD28-NSS Development <rd28@openwrt.local>
  endif
 --- a/net/dsa/Makefile
 +++ b/net/dsa/Makefile
-@@ -44,6 +44,7 @@ obj-$(CONFIG_NET_DSA_TAG_TRAILER) += tag_trailer.o
+@@ -44,8 +44,9 @@
+ obj-$(CONFIG_NET_DSA_TAG_TRAILER) += tag_trailer.o
  obj-$(CONFIG_NET_DSA_TAG_VSC73XX_8021Q) += tag_vsc73xx_8021q.o
  obj-$(CONFIG_NET_DSA_TAG_XRS700X) += tag_xrs700x.o
  obj-$(CONFIG_NET_DSA_TAG_YT921X) += tag_yt921x.o
