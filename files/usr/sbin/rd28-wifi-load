@@ -79,6 +79,9 @@ if [ "$NPHY" -ge 2 ]; then
 	echo 0 > /proc/sys/vm/panic_on_oom
 	say "radios up ($NPHY phys); vm.panic_on_oom=0"
 	[ $AUTO = 1 ] && rm -f "$LATCH" && sync && say "latch removed"
+	if [ "$(uci -q get rd28.perf.irq_split)" = 1 ]; then
+		rd28-irqaffinity split | while read -r l; do say "  $l"; done
+	fi
 else
 	say "only $NPHY radio(s) came up; latch kept, vm.panic_on_oom stays 1"
 fi

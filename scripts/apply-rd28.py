@@ -80,7 +80,8 @@ define Device/xiaomi_rd28
 	PAGESIZE := 2048
 	NAND_SIZE := 128m
 	KERNEL_SIZE := 36864k
-	DEVICE_PACKAGES := ath11k-firmware-ipq5018-qcn6122 kmod-ath11k-ahb
+	DEVICE_PACKAGES := ath11k-firmware-ipq5018-qcn6122 kmod-ath11k-ahb \
+		-kmod-usb3 -kmod-usb-dwc3 -kmod-usb-dwc3-qcom -e2fsprogs -kmod-fs-ext4 -losetup
 ifeq ($(IB),)
 ifneq ($(CONFIG_TARGET_ROOTFS_INITRAMFS),)
 	ARTIFACTS := initramfs-factory.ubi
@@ -227,21 +228,26 @@ if added:
     kcfg.write_bytes(data.encode("utf-8"))
 print(f"+ target/linux/qualcommax/ipq50xx/config-default: {syms}")
 
-# --- 8. r8 base: r7 "lowmem" (late ath11k load, pstore/ramoops, earlycon, LKML
-# low-memory DP ring profile) plus one optional change per variant, so each
-# change can be measured against "base" on its own:
-#   base       r7 lowmem + r8 userland (late Wi-Fi service, measuring tools)
-#   rxfix      + RX fixes v4 for ath11k (11 patches; two fix RX buffer leaks)
-#   monlazy    + RXDMA monitor buffers allocated only when monitor mode starts
-#   cpool2m    + 0828: Q6 MPD segment buffers with GFP_KERNEL (coherent_pool=2M kept)
-#   cpool512k  + 0828 and coherent_pool=512K
-#   tz4m       + &tz_region widened from 2 MiB to the 4 MiB the stock DT reserves
-#   fwmode2    + qcom,ath11k-fw-memory-mode = <2> on both radios
-#   pageowner  + CONFIG_PAGE_OWNER and page_owner=on (diagnostic; costs RAM)
-VARIANTS = ("nss0",) if NSS else ("base", "rxfix", "monlazy", "cpool2m", "cpool512k", "tz4m", "fwmode2", "pageowner")
-variant = os.environ.get("RD28_VARIANT", "nss0" if NSS else "base")
+# --- 8. Build variants as sets of changes on top of the common base -------------
+import os
+NSS = os.environ.get("RD28_TREE", "mainline") == "nss"
+VARIANTS = {
+    "nss0": ("nozstd",),
+    "nss2": ("nozstd", "nss_wired"),
+    "nss3": ("nozstd", "nss_wired", "nss_wifi"),
+    "r10": ("rxfix", "monlazy", "cefix", "cpool", "pool512k", "nozstd"),
+    "base": (),
+    "rxfix": ("rxfix",), "monlazy": ("monlazy",), "cpool2m": ("cpool",),
+    "cpool512k": ("cpool", "pool512k"), "tz4m": ("tz4m",), "fwmode2": ("fwmode2",),
+    "pageowner": ("pageowner",),
+}
+variant = os.environ.get("RD28_VARIANT", "nss3" if NSS else "r10")
 if variant not in VARIANTS:
     die(f"unknown RD28_VARIANT {variant!r} (one of {', '.join(VARIANTS)})")
+FEAT = set(VARIANTS[variant])
+if "pool512k" in FEAT and "cpool" not in FEAT:
+    die("pool512k needs cpool (0828)")
+(ow / "rd28-features").write_bytes(("\n".join(sorted(FEAT)) + "\n").encode())
 
 # ath11k_ahb is the only ath11k module with AUTOLOAD (ath11k comes in as its
 # dependency). Without it the radios -- and the Q6 that powers them -- stay off
@@ -310,7 +316,7 @@ def copy_patches(sub, dst_dir):
 if not NSS:
     copy_patches("lowmem", athp)
 
-# --- 10. The one change of this variant -----------------------------------------
+# --- 10. The changes of this variant ------------------------------------------
 def dts_sub(old, new, marker):
     data = dts.read_text(encoding="utf-8")
     if marker in data:
@@ -320,15 +326,16 @@ def dts_sub(old, new, marker):
     dts.write_bytes(data.replace(old, new).encode("utf-8"))
     print(f"~ {dts.relative_to(ow)}: {old.strip()!r} -> {new.strip()!r}")
 
-if variant == "rxfix":
-    copy_patches("rxfix", athp)
-elif variant == "monlazy":
-    copy_patches("monlazy", athp)
-elif variant in ("cpool2m", "cpool512k"):
+# ath11k patches sort after the lowmem one (999-) in this order: 9991 rxfix,
+# 9992 monlazy, 9993 cefix (validated as one chain with git apply).
+for feat in ("rxfix", "monlazy", "cefix"):
+    if feat in FEAT:
+        copy_patches(feat, athp)
+if "cpool" in FEAT:
     copy_patches("cpool", QCAX / "patches-6.18")
-    if variant == "cpool512k":
-        dts_sub("coherent_pool=2M earlycon", "coherent_pool=512K earlycon", "coherent_pool=512K")
-elif variant == "tz4m":
+if "pool512k" in FEAT:
+    dts_sub("coherent_pool=2M earlycon", "coherent_pool=512K earlycon", "coherent_pool=512K")
+if "tz4m" in FEAT:
     data = dts.read_text(encoding="utf-8")
     if "RD28-TZ4M" in data:
         die("tz4m applied twice")
@@ -338,7 +345,7 @@ elif variant == "tz4m":
         "&tz_region {\n\treg = <0x0 0x4ac00000 0x0 0x400000>;\n};\n")
     dts.write_bytes(data.encode("utf-8"))
     print(f"+ {dts.relative_to(ow)}: &tz_region 4 MiB")
-elif variant == "fwmode2":
+if "fwmode2" in FEAT:
     data = dts.read_text(encoding="utf-8")
     n = data.count("qcom,ath11k-fw-memory-mode = <1>;")
     if n != 2:
@@ -346,7 +353,9 @@ elif variant == "fwmode2":
     dts.write_bytes(data.replace("qcom,ath11k-fw-memory-mode = <1>;",
                                  "qcom,ath11k-fw-memory-mode = <2>;").encode("utf-8"))
     print(f"~ {dts.relative_to(ow)}: ath11k fw memory mode 1 -> 2 (both radios)")
-elif variant == "pageowner":
+if "nozstd" in FEAT:
+    kconfig_add(["# CONFIG_UBIFS_FS_ZSTD is not set"], "UBIFS without zstd")
+if "pageowner" in FEAT:
     kconfig_add(["CONFIG_PAGE_OWNER=y", "CONFIG_PAGE_EXTENSION=y", "CONFIG_STACKTRACE=y",
                  "CONFIG_STACKDEPOT=y", "# CONFIG_PAGE_TABLE_CHECK is not set",
                  "# CONFIG_DEBUG_PAGEALLOC is not set", "# CONFIG_PAGE_POISONING is not set",
@@ -354,6 +363,7 @@ elif variant == "pageowner":
                  "CONFIG_SLUB_DEBUG=y", "# CONFIG_SLUB_DEBUG_ON is not set"],
                 "page_owner + slabinfo")
     insert_after(dts, "coherent_pool=2M earlycon", " page_owner=on", "page_owner=on")
-print(f"variant: {variant}")
+print(f"variant: {variant} features: {' '.join(sorted(FEAT)) or '(none)'}")
+
 
 print("RD28 integration complete.")

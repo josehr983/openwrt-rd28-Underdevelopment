@@ -1,0 +1,16 @@
+# Xiaomi RD28 tuning (r10). Change with uci or the rd28-* helpers.
+
+config mem 'mem'
+	# vm.min_free_kbytes: 16384 is OpenWrt's value for this RAM size and the
+	# one r7-r9 ran with. 8192 / 4096 / 2048 (stock Xiaomi) are under test:
+	# set them with "rd28-minfree set N". With auto_revert, a page allocation
+	# failure or OOM puts 16384 back at once and on the next boot.
+	option min_free_kbytes '16384'
+	option auto_revert '1'
+
+config perf 'perf'
+	# 1 = move the QCN6122 (5 GHz) interrupts to CPU1 once the radios are up
+	# (rd28-irqaffinity split). On r7-r9 every IRQ ran on CPU0, but CPU0 was
+	# ~80 % idle under the traffic measured so far: off until an A/B test
+	# shows a gain.
+	option irq_split '0'

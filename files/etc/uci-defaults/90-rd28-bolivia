@@ -21,6 +21,18 @@ EOF
 # /etc/hotplug.d/ieee80211/90-rd28-country); remember the wish here.
 touch /etc/rd28-country-bo
 
+# r10: administration only from the LAN, LuCI over HTTPS (luci-ssl).
+# No password is set here: the owner sets it with 'passwd' (reminder at login).
+uci -q batch <<'EOF2'
+set dropbear.@dropbear[0].Interface='lan'
+set uhttpd.main.redirect_https='1'
+commit dropbear
+commit uhttpd
+EOF2
+
+# r10 tuning service (min_free_kbytes guard)
+[ -x /etc/init.d/rd28-tune ] && /etc/init.d/rd28-tune enable
+
 # r9: no initramfs special case any more. All four jacks are LAN by default
 # (board.d) and eth0 -- the GE PHY wired back to back to switch PHY4 -- must
 # never join br-lan: in r5-r8 adding it there made a bridge loop through the
