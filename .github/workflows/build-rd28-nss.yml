@@ -106,6 +106,10 @@ jobs:
             luci-app-wol luci-i18n-wol-es 2>&1 | tee -a "$GITHUB_WORKSPACE/logs/feeds.log"
           ./scripts/feeds install -p packages nano iperf3 etherwake sqm-scripts 2>&1 | tee -a "$GITHUB_WORKSPACE/logs/feeds.log"
           ./scripts/feeds install -a -p nss 2>&1 | tee -a "$GITHUB_WORKSPACE/logs/feeds.log"
+          # Argon LuCI theme (not in the official feeds), pinned
+          git clone -q https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
+          git -C package/luci-theme-argon checkout -q a21343e
+          echo "luci-theme-argon $(git -C package/luci-theme-argon rev-parse HEAD)" | tee -a "$GITHUB_WORKSPACE/logs/revisions.txt"
           if grep -qiE "recursive dependency|circular" "$GITHUB_WORKSPACE/logs/feeds.log"; then
             echo "::error::Recursive dependency reported by feeds"; exit 1
           fi

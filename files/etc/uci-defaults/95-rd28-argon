@@ -1,0 +1,12 @@
+#!/bin/sh
+# RD28: Argon as the default LuCI theme, Spanish, dark mode.
+[ -d /www/luci-static/argon ] || exit 0
+uci -q batch <<EOT
+set luci.main.lang='es'
+set luci.main.mediaurlbase='/luci-static/argon'
+set luci.themes.Argon='/luci-static/argon'
+EOT
+uci -q get argon.@global[0] >/dev/null && uci -q set argon.@global[0].mode='dark'
+uci commit luci
+uci -q commit argon
+exit 0
