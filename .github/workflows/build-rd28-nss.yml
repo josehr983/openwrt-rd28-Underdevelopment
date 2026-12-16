@@ -318,12 +318,17 @@ jobs:
           TAG="rd28nss-$(date -u +%Y%m%d)-$(tr -d '[:space:]' < RELEASE-NSS)"
           if gh release view "$TAG" >/dev/null 2>&1; then TAG="$TAG-b${{ github.run_number }}"; fi
           {
-            echo "Xiaomi RD28 - EXPERIMENTAL RD28-NSS branch (kuncy7/openwrt-nss-edma tree) - COMPILE-TESTED ONLY"
+            echo "**Xiaomi Mesh System AX3000 NE (RD28): OpenWrt with Qualcomm NSS offload. $(tr -d '[:space:]' < RELEASE-NSS).**"
             echo
-            echo "Stage r11-NSS (nss2 wired+PPPoE+SQM; nss3 + Wi-Fi offload). Read docs/RD28_NSS_PLAN.md on branch claude/rd28-nss."
+            echo "Same firmware as r11.3-rc1 (NSS3, flow control on the 2.5 Gb/s CPU link; Wi-Fi 6 608/407 Mb/s on an 800/400 line, tested on hardware), plus:"
+            echo "- Argon LuCI theme, Spanish, dark mode (no online wallpaper downloads);"
+            echo "- \"Mi red\" home page: Internet status and latency, live speed, connected devices with signal, connection time and data used, device names you set, router uptime/CPU/RAM/temperature."
+            echo
+            echo "The new web pages were tested on hardware installed on r11.3-rc1; this complete image was built by CI and not flashed as a whole."
+            echo "Install guide: docs/INSTALL.md on branch claude/rd28-nss. Verify the SHA-256 sums. No warranty."
             echo
             echo '```'; cat out/revisions.txt; echo; cat out/sha256sums-*.txt; echo '```'
           } > notes.md
           gh release create "$TAG" --prerelease --target "$GITHUB_SHA" \
-            --title "RD28-NSS ${TAG} (experimental; sin probar en hardware)" --notes-file notes.md \
+            --title "RD28 OpenWrt NSS ${TAG} — Argon + Mi red home page (release candidate)" --notes-file notes.md \
             out/*xiaomi_rd28-* out/sha256sums-*.txt out/config-*.buildinfo out/revisions.txt
