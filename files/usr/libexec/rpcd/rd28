@@ -23,6 +23,18 @@ cpu_pct() {
 	[ "$dt" -gt 0 ] && echo $(( (100 * (dt - di)) / dt )) || echo 0
 }
 
+uplink() {  # jack towards the modem: rd28.ui.uplink, else the busiest jack with link
+	u=$(uci -q get rd28.ui.uplink)
+	[ -n "$u" ] && [ -d "/sys/class/net/$u" ] && { echo "$u"; return; }
+	best=""; max=-1
+	for p in lan1 lan2 lan3 lan4; do
+		[ "$(cat /sys/class/net/$p/carrier 2>/dev/null)" = 1 ] || continue
+		rx=$(cat /sys/class/net/$p/statistics/rx_bytes 2>/dev/null || echo 0)
+		[ "$rx" -gt "$max" ] && { max=$rx; best=$p; }
+	done
+	echo "$best"
+}
+
 temp_c() {
 	t=$(cat /sys/class/thermal/thermal_zone1/temp 2>/dev/null || cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)
 	[ -n "$t" ] && echo $((t / 1000)) || echo 0
@@ -47,6 +59,12 @@ call)
 		[ -n "$inms" ] && json_add_double internet_ms "$inms"
 		json_add_int cpu "$(cpu_pct)"
 		json_add_int temp "$(temp_c)"
+		up=$(uplink)
+		json_add_string uplink "$up"
+		if [ -n "$up" ]; then
+			json_add_double up_rx "$(cat /sys/class/net/$up/statistics/rx_bytes)"
+			json_add_double up_tx "$(cat /sys/class/net/$up/statistics/tx_bytes)"
+		fi
 		json_dump
 		;;
 	names)

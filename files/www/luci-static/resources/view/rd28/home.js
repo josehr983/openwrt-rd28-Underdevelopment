@@ -11,13 +11,11 @@ var callSystemInfo = rpc.declare({ object: 'system', method: 'info' });
 var callAssoc = rpc.declare({ object: 'iwinfo', method: 'assoclist', params: [ 'device' ], expect: { results: [] } });
 var callIwInfo = rpc.declare({ object: 'iwinfo', method: 'info', params: [ 'device' ] });
 var callHints = rpc.declare({ object: 'luci-rpc', method: 'getHostHints', expect: { '': {} } });
-var callDevice = rpc.declare({ object: 'network.device', method: 'status', params: [ 'name' ] });
 var callStatus = rpc.declare({ object: 'rd28', method: 'status' });
 var callNames = rpc.declare({ object: 'rd28', method: 'names', expect: { names: {} } });
 var callSetName = rpc.declare({ object: 'rd28', method: 'setname', params: [ 'mac', 'name' ] });
 
 var RADIOS = [ { dev: 'phy1-ap0', band: '5 GHz' }, { dev: 'phy0-ap0', band: '2,4 GHz' } ];
-var UPLINK = 'lan2';           /* jack to the ISP modem */
 var HISTORY = 40;
 
 function fmtBytes(b) {
@@ -107,7 +105,6 @@ return view.extend({
 			L.resolveDefault(callSystemInfo(), {}),
 			L.resolveDefault(callStatus(), {}),
 			L.resolveDefault(callHints(), {}),
-			L.resolveDefault(callDevice(UPLINK), {}),
 			Promise.all(RADIOS.map(function(r) { return L.resolveDefault(callAssoc(r.dev), []); })),
 			Promise.all(RADIOS.map(function(r) { return L.resolveDefault(callIwInfo(r.dev), {}); }))
 		]).then(function(d) { self.render2(d); });
@@ -154,19 +151,19 @@ return view.extend({
 	},
 
 	render2: function(d) {
-		var sys = d[0], st = d[1], hints = d[2], up = d[3], assoc = d[4], info = d[5];
+		var sys = d[0], st = d[1], hints = d[2], assoc = d[3], info = d[4];
 		var now = Date.now() / 1000, self = this;
 
 		/* live Internet speed from the uplink jack counters */
-		var s = up.statistics || {}, rateDown = 0, rateUp = 0;
-		if (this.upPrev && s.rx_bytes != null) {
+		var s = { rx_bytes: st.up_rx, tx_bytes: st.up_tx }, rateDown = 0, rateUp = 0;
+		if (this.upPrev && s.rx_bytes != null && this.upPrev.port == st.uplink) {
 			var dt = now - this.upPrev.t;
 			if (dt > 0) {
 				rateDown = Math.max(0, (s.rx_bytes - this.upPrev.rx) * 8 / dt);
 				rateUp = Math.max(0, (s.tx_bytes - this.upPrev.tx) * 8 / dt);
 			}
 		}
-		if (s.rx_bytes != null) this.upPrev = { rx: s.rx_bytes, tx: s.tx_bytes, t: now };
+		if (s.rx_bytes != null) this.upPrev = { rx: s.rx_bytes, tx: s.tx_bytes, t: now, port: st.uplink };
 		this.histDown.push(rateDown); this.histUp.push(rateUp);
 		while (this.histDown.length > HISTORY) { this.histDown.shift(); this.histUp.shift(); }
 
@@ -227,7 +224,7 @@ return view.extend({
 			E('div', { 'class': 'rd-sec' }, [ E('h3', {}, _('Equipos')), E('span', { 'class': 'rd-muted' }, _('Toca ✎ para ponerle nombre a un equipo')) ]),
 			E('div', { 'class': 'rd-dev' }, devs.map(function(x) { return self.devCard(x); })),
 			E('div', { 'class': 'rd-sec', 'style': 'margin-top:22px' }, [ E('h3', {}, _('Uso de Internet')),
-				E('span', { 'class': 'rd-muted' }, _('desde que se encendió el router')) ]),
+				E('span', { 'class': 'rd-muted' }, _('desde que se encendió el router') + (st.uplink ? ' · ' + _('módem en la boca') + ' ' + st.uplink.replace('lan', '') : '')) ]),
 			E('div', { 'class': 'rd-grid' }, [
 				E('div', { 'class': 'rd-card' }, [ E('h4', {}, _('Descargado')), E('div', { 'class': 'rd-big rd-down' }, fmtBytes(s.rx_bytes)) ]),
 				E('div', { 'class': 'rd-card' }, [ E('h4', {}, _('Subido')), E('div', { 'class': 'rd-big rd-up' }, fmtBytes(s.tx_bytes)) ]),
