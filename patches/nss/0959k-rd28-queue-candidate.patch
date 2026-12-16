@@ -1,0 +1,163 @@
+--- a/drivers/net/dsa/yt921x.c
++++ b/drivers/net/dsa/yt921x.c
+@@ -4994,6 +4994,144 @@
+ 	return yt921x_reg_update_bits(priv, YT921X_PORTn_EGR_VLAN(port),
+ 				     mask, ctrl);
+ }
++
++/* Only RD28. Use the thresholds from Motorcomm's fal_tiger_patch_init()
++ * and fal_tiger_patch_qos_init(). No change until explicitly requested.
++ * Register pairs must be accessed together, low word first.
++ */
++struct rd28_queue_reg {
++	u32 addr, mask[2], target[2], saved[2];
++	unsigned int words;
++};
++
++struct rd28_queue_state {
++	struct device *dev;
++	struct device_attribute attr;
++	struct rd28_queue_reg regs[5 * (1 + 8 + 4) + 4];
++	unsigned int count;
++	bool active;
++};
++
++static int rd28_queue_write(struct yt921x_priv *priv, struct rd28_queue_reg *r,
++			    const u32 *value)
++{
++	u32 v[2];
++	int i, ret;
++
++	ret = yt921x_regs_read(priv, r->addr, v, r->words);
++	if (ret)
++		return ret;
++	for (i = 0; i < r->words; i++)
++		v[i] = (v[i] & ~r->mask[i]) | (value[i] & r->mask[i]);
++	ret = yt921x_regs_write(priv, r->addr, v, r->words);
++	if (ret)
++		return ret;
++	ret = yt921x_regs_read(priv, r->addr, v, r->words);
++	if (ret)
++		return ret;
++	for (i = 0; i < r->words; i++)
++		if ((v[i] ^ value[i]) & r->mask[i])
++			return -EIO;
++	return 0;
++}
++
++static ssize_t rd28_queue_store(struct device *dev, struct device_attribute *attr,
++				 const char *buf, size_t count)
++{
++	struct rd28_queue_state *s = container_of(attr, struct rd28_queue_state, attr);
++	struct yt921x_priv *priv = dev_get_drvdata(dev);
++	struct rd28_queue_reg *r;
++	bool restore = sysfs_streq(buf, "restore");
++	unsigned int i;
++	int ret = 0, failed = 0;
++
++	if (!restore && !sysfs_streq(buf, "tiger"))
++		return -EINVAL;
++	if (!priv || priv->cpu_ports_mask != BIT(8) || !yt921x_is_8021q(priv))
++		return -ENODEV;
++
++	mutex_lock(&priv->reg_lock);
++	if (!restore && !s->active) {
++		for (i = 0; i < s->count; i++) {
++			r = &s->regs[i];
++			ret = yt921x_regs_read(priv, r->addr, r->saved, r->words);
++			if (ret)
++				goto out;
++		}
++		s->active = true;
++		for (i = 0; i < s->count; i++) {
++			r = &s->regs[i];
++			ret = rd28_queue_write(priv, r, r->target);
++			if (ret)
++				break;
++		}
++	}
++	if (s->active && (restore || ret)) {
++		for (i = s->count; i; i--) {
++			r = &s->regs[i - 1];
++			if (rd28_queue_write(priv, r, r->saved))
++				failed = -EIO;
++		}
++		s->active = !!failed;
++		if (failed)
++			ret = failed;
++	}
++out:
++	mutex_unlock(&priv->reg_lock);
++	if (ret)
++		return ret;
++	return count;
++}
++
++static void rd28_queue_remove(void *data)
++{
++	struct rd28_queue_state *s = data;
++
++	device_remove_file(s->dev, &s->attr);
++}
++
++static void rd28_queue_register(struct device *dev)
++{
++	static const u8 ports[] = { 0, 1, 2, 3, 8 };
++	struct rd28_queue_state *s;
++	unsigned int i, p, q;
++
++	s = devm_kzalloc(dev, sizeof(*s), GFP_KERNEL);
++	if (!s)
++		return;
++	for (i = 0; i < ARRAY_SIZE(ports); i++) {
++		p = ports[i];
++		s->regs[s->count++] = (struct rd28_queue_reg) {
++			.addr = 0x281000 + p * 8, .words = 2,
++			.mask = { GENMASK(8, 0) | GENMASK(31, 29), 0xff },
++			.target = { 0x4b | ((0xdcU & 7) << 29), 0xdcU >> 3 },
++		};
++		for (q = 0; q < 8; q++)
++			s->regs[s->count++] = (struct rd28_queue_reg) {
++				.addr = 0x301000 + (p * 8 + q) * 8, .words = 2,
++				.mask = { 0xff }, .target = { 0x20 },
++			};
++		for (q = 0; q < 4; q++)
++			s->regs[s->count++] = (struct rd28_queue_reg) {
++				.addr = 0x302000 + (p * 4 + q) * 4, .words = 1,
++				.mask = { 0xff }, .target = { 0xc },
++			};
++	}
++	for (i = 0; i < 4; i++)
++		s->regs[s->count++] = (struct rd28_queue_reg) {
++			.addr = 0x2801d0 + i * 4, .words = 1,
++			.mask = { 0x3ff }, .target = { 0x14a },
++		};
++	s->dev = dev;
++	sysfs_attr_init(&s->attr.attr);
++	s->attr.attr.name = "rd28_queue_profile";
++	s->attr.attr.mode = 0200;
++	s->attr.store = rd28_queue_store;
++	if (device_create_file(dev, &s->attr) ||
++	    devm_add_action_or_reset(dev, rd28_queue_remove, s))
++		dev_warn(dev, "RD28 queue profile unavailable\n");
++}
++
+ 
+ static int yt921x_8021q_cpu_port_mode(struct yt921x_priv *priv, bool on)
+ {
+@@ -8549,7 +8687,14 @@
+ 
+ 	mdiodev_set_drvdata(mdiodev, priv);
+ 
+-	return dsa_register_switch(ds);
++	ret = dsa_register_switch(ds);
++	if (ret)
++		return ret;
++
++	if (of_machine_is_compatible("xiaomi,rd28") &&
++	    compat_info->mode != YT9224)
++		rd28_queue_register(dev);
++	return 0;
+ }
+ 
+ static const struct of_device_id yt921x_of_match[] = {
