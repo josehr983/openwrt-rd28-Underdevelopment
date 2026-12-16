@@ -237,9 +237,17 @@
 
 	phy-mode = "2500base-x";
 
+	/*
+	 * r11.3: pause on both ends of the 2.5G CPU link. The YT9215 front
+	 * ports run at 1G; without flow control the switch drops the 2.5G
+	 * bursts the SoC sends towards a 1G port (TCP retransmissions on every
+	 * SoC->1G flow: Wi-Fi upload, router->LAN). Same as the other IPQ5018
+	 * 2.5G-switch boards of this tree (AX3000T v2, AX55 v1, Air R5).
+	 */
 	fixed-link {
 		speed = <2500>;
 		full-duplex;
+		pause;
 	};
 };
 
@@ -334,6 +342,7 @@
 				fixed-link {
 					speed = <2500>;
 					full-duplex;
+					pause;
 				};
 			};
 		};
