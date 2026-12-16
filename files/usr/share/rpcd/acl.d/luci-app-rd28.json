@@ -1,0 +1,20 @@
+{
+	"luci-app-rd28": {
+		"description": "RD28 home page (Mi red)",
+		"read": {
+			"ubus": {
+				"system": [ "info", "board" ],
+				"iwinfo": [ "assoclist", "info" ],
+				"luci-rpc": [ "getHostHints" ],
+				"network.device": [ "status" ],
+				"rd28": [ "status", "names" ]
+			},
+			"uci": [ "network" ]
+		},
+		"write": {
+			"ubus": {
+				"rd28": [ "setname" ]
+			}
+		}
+	}
+}

@@ -1,0 +1,13 @@
+{
+	"admin/rd28": {
+		"title": "Mi red",
+		"order": 1,
+		"action": {
+			"type": "view",
+			"path": "rd28/home"
+		},
+		"depends": {
+			"acl": [ "luci-app-rd28" ]
+		}
+	}
+}
