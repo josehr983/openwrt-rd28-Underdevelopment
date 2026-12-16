@@ -6,7 +6,7 @@ set luci.main.lang='es'
 set luci.main.mediaurlbase='/luci-static/argon'
 set luci.themes.Argon='/luci-static/argon'
 EOT
-uci -q get argon.@global[0] >/dev/null && uci -q set argon.@global[0].mode='dark'
+uci -q get argon.@global[0] >/dev/null && uci -q set argon.@global[0].mode='dark' && uci -q set argon.@global[0].online_wallpaper='none'
 uci commit luci
 uci -q commit argon
 exit 0

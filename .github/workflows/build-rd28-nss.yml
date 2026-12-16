@@ -109,6 +109,8 @@ jobs:
           # Argon LuCI theme (not in the official feeds), pinned
           git clone -q https://github.com/jerrykuku/luci-theme-argon.git package/luci-theme-argon
           git -C package/luci-theme-argon checkout -q a21343e
+          # online-wallpaper helpers only (wget-ssl pulls OpenSSL); wallpaper stays offline
+          sed -i 's/^LUCI_DEPENDS:=.*/LUCI_DEPENDS:=+luci-base +jsonfilter +ucode-mod-math/' package/luci-theme-argon/Makefile
           echo "luci-theme-argon $(git -C package/luci-theme-argon rev-parse HEAD)" | tee -a "$GITHUB_WORKSPACE/logs/revisions.txt"
           if grep -qiE "recursive dependency|circular" "$GITHUB_WORKSPACE/logs/feeds.log"; then
             echo "::error::Recursive dependency reported by feeds"; exit 1
