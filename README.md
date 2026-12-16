@@ -29,6 +29,11 @@ Jacks are numbered 1–4 on the case. Jack 1 (next to RESET) is `lan1` … jack 
   - WPA2/WPA3 (`sae-mixed`).
 - NSS offload: wired plane + ECM, and Wi‑Fi offload (`ath11k` NSS mode).
 - LuCI over HTTPS, Wake‑on‑LAN, WireGuard, PPPoE, TUN, iperf3.
+- **"Mi red" home page** (from r11.3‑rc2), in Spanish, with the **Argon** theme in dark mode. It is the first page after login:
+  - Internet status and latency, and live download/upload speed;
+  - connected devices with signal, link rate, connection time and data used;
+  - device names you set yourself, stored on the router;
+  - router uptime, CPU, RAM and temperature.
 - Original radio calibration (ART) and stock board data files are used. No power values were invented.
 - The Wi‑Fi driver loads late, with a crash latch: if Wi‑Fi ever crashes the router, the next boot skips it and Ethernet/SSH stay up.
 
@@ -82,6 +87,7 @@ You need root SSH access to the **stock** firmware first. The install only ever 
 | `scripts/make-board2.py` | Builds `board-2.bin` from the stock board data files (BDF 2.5 → 2.7 layout) |
 | `patches/` | ath11k, YT9215S (802.1Q tagger for NSS, CPU‑link trunk) and NSS patches |
 | `files/` | First‑boot defaults and RD28 tools (`rd28-diag`, `rd28-memsnap`, `rd28-wan`, `rd28-irqwatch`, …) |
+| `files/www/…/view/rd28/home.js`, `files/usr/libexec/rpcd/rd28` | "Mi red" home page and its backend |
 | `.github/workflows/build-rd28-nss.yml` | Reproducible CI build, pinned trees and feeds |
 
 Branches:
